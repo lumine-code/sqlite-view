@@ -953,7 +953,7 @@ class SQLiteViewComponent {
         <pre className="sqlite-view-cell-detail-value">{formatDetail(detail)}</pre>
         <button
           type="button"
-          className="btn btn-xs icon-button icon-button-no-scale icon icon-x sqlite-view-cell-detail-close"
+          className="btn btn-xs icon icon-x sqlite-view-cell-detail-close native-key-bindings"
           attributes={{ "aria-label": "Close cell detail" }}
           title="Close cell detail"
           onClick={onClose}
