@@ -1,6 +1,8 @@
 "use strict";
 
 const childProcess = require("node:child_process");
+const { once } = require("node:events");
+const { setTimeout: setDeadline, clearTimeout: clearDeadline } = require("node:timers");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -15,6 +17,9 @@ const {
   runQuery,
 } = require("../lib/sqlite");
 const { encodeScalar, gridCell } = require("../lib/sqlite/values");
+const LONG_ROWS =
+  "WITH RECURSIVE numbers(value) AS (VALUES(1) UNION ALL SELECT value + 1 FROM numbers WHERE value < 1000000000)";
+const LONG_QUERY = `${LONG_ROWS} SELECT sum(value) FROM numbers`;
 
 function createFixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sqlite-view-spec-"));
@@ -115,7 +120,7 @@ function cancelLongQuery(filePath) {
         {
           path: filePath,
           id: 99,
-          sql: "WITH RECURSIVE numbers(value) AS (VALUES(1) UNION ALL SELECT value + 1 FROM numbers WHERE value < 1000000000) SELECT sum(value) FROM numbers",
+          sql: LONG_QUERY,
         },
       ],
     });
@@ -160,6 +165,151 @@ describe("SQLite engine", () => {
   afterEach(() => {
     while (engines.length > 0) engines.pop().close();
     fs.rmSync(fixture.directory, { recursive: true, force: true });
+  });
+
+  describe("BrowseClient worker ownership", () => {
+    const deadline = 3000;
+    let client;
+    let children;
+
+    function within(promise, description) {
+      let timer;
+      const expired = new Promise((_, reject) => {
+        timer = setDeadline(
+          () => reject(new Error(`Timed out waiting for ${description}`)),
+          deadline,
+        );
+      });
+      return Promise.race([promise, expired]).finally(() => clearDeadline(timer));
+    }
+
+    function track(task) {
+      const child = task?.childProcess;
+      if (!child) throw new Error("SQLite worker did not start");
+      children.add(child);
+      return task;
+    }
+
+    async function failTask(task) {
+      const child = task.childProcess;
+      if (!child) throw new Error("SQLite worker exited before it could be signaled");
+      const failure = new Promise((resolve) => task.once("task:failed", resolve));
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      const [error] = await within(
+        Promise.all([failure, exited]),
+        "SQLite task failure and process exit",
+      );
+      return error;
+    }
+
+    beforeEach(async () => {
+      jasmine.useRealClock();
+      children = new Set();
+      const { BrowseClient } = require("../lib/browse-client");
+      client = new BrowseClient(fixture.filePath);
+      track(client.task);
+      await within(client.request("catalog"), "the initial catalog reply");
+    });
+
+    afterEach(async () => {
+      if (client?.task?.childProcess) track(client.task);
+      client?.destroy();
+      client = null;
+      // Task.terminate removes listeners during teardown. Check the native exit status.
+      await conditionPromise(
+        () => [...children].every((child) => child.exitCode != null || child.signalCode != null),
+        "the owned SQLite workers to exit",
+        deadline,
+      );
+    });
+
+    it("fails the interrupted browse and sends never-dispatched work to a fresh worker", async () => {
+      const retired = client.task;
+      const retiredCallback = retired.callback;
+      const reported = jasmine.createSpy("browse worker failed");
+      client.onDidFail(reported);
+      const database = new DatabaseSync(fixture.filePath);
+      database.exec("BEGIN EXCLUSIVE");
+      let queued;
+      try {
+        const active = client.request("catalog").catch((error) => error);
+        queued = client.request("describe", { name: "items" }).catch((error) => error);
+        const failure = await failTask(retired);
+        expect(await within(active, "the interrupted browse rejection")).toBe(failure);
+        expect(reported).toHaveBeenCalledOnceWith(failure);
+        expect(client.task).not.toBe(retired);
+        track(client.task);
+        retiredCallback({ error: { code: "OLD", message: "Retired browse result" } });
+      } finally {
+        database.exec("ROLLBACK");
+        database.close();
+      }
+      expect((await within(queued, "the replacement browse reply")).name).toBe("items");
+      expect(reported).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a native query failure once and ignores its retired completion", async () => {
+      const started = Promise.withResolvers();
+      const errors = [];
+      const retired = track(
+        client.runQuery(LONG_QUERY, (event) => {
+          if (event.type === "start") started.resolve();
+          if (event.type === "error") errors.push(event.error);
+        }),
+      );
+      const retiredCallback = retired.callback;
+      await within(started.promise, "the native query to start");
+      const failure = await failTask(retired);
+      expect(client.queryTask).toBeNull();
+      expect(errors).toEqual([failure]);
+
+      const finished = Promise.withResolvers();
+      const replacement = track(
+        client.runQuery("SELECT 42", (event) => {
+          if (event.type === "done") finished.resolve(event);
+          if (event.type === "error") finished.reject(event.error);
+        }),
+      );
+      retiredCallback({ error: { code: "OLD", message: "Retired query result" } });
+      expect(client.queryTask).toBe(replacement);
+      expect((await within(finished.promise, "the replacement query result")).rows).toBe(1);
+      expect(errors).toEqual([failure]);
+    });
+
+    it("rejects an interrupted count and leaves its successor cancellable", async () => {
+      const database = new DatabaseSync(fixture.filePath);
+      try {
+        database.exec(`CREATE VIEW slow_count AS ${LONG_ROWS} SELECT value FROM numbers`);
+      } finally {
+        database.close();
+      }
+      const payload = { source: { schema: "main", name: "slow_count" } };
+      const pending = client.runCount(payload).catch((error) => error);
+      const retired = track(client.countTask);
+      const retiredCallback = retired.callback;
+      const started = new Promise((resolve) =>
+        retired.on("sqlite-view:query-event", ({ type }) => {
+          if (type === "start") resolve();
+        }),
+      );
+      await within(started, "the native count to start");
+      const failure = await failTask(retired);
+      expect(await within(pending, "the interrupted count rejection")).toBe(failure);
+      expect(client.countTask).toBeNull();
+
+      const next = client.runCount(payload).catch((error) => error);
+      const replacement = track(client.countTask);
+      retiredCallback({ ok: true, result: { count: "incorrect" } });
+      expect(client.countTask).toBe(replacement);
+      expect(client.cancelCount()).toBe(true);
+      expect((await within(next, "the replacement count cancellation")).code).toBe("CANCELLED");
+      expect(client.countTask).toBeNull();
+
+      const completed = client.runCount({ source: { schema: "main", name: "items" } });
+      track(client.countTask);
+      expect((await within(completed, "the completed count reply")).count).toBe("5");
+    });
   });
 
   it("opens defensively and authorizes only read queries", () => {
