@@ -82,6 +82,54 @@ describe("SQLite View integration", () => {
     }
   });
 
+  it("retires queued filter focus and unfinished patches when the view changes windows", async () => {
+    const item = await lumine.workspace.open(files.databasePath);
+    await waitForDataView(item);
+    const component = item.component;
+    const patch = spyOn(component, "patch").and.resolveTo();
+    const oldFrames = [];
+    const oldFrame = spyOn(window, "requestAnimationFrame").and.callFake((callback) => {
+      oldFrames.push(callback);
+      return -oldFrames.length;
+    });
+    await component.applyFilter();
+    await component.applyFilter();
+    expect(oldFrames.length).toBe(1);
+    oldFrame.and.callThrough();
+
+    const pendingPatch = Promise.withResolvers();
+    patch.and.returnValue(pendingPatch.promise);
+    const oldFocus = component.applyFilter();
+    patch.and.resolveTo();
+    const extra = await lumine.workspace.detachItem(item);
+    try {
+      const focus = spyOn(component.refs.filterColumn, "focus");
+      const frames = [];
+      const frame = spyOn(extra.getDOMWindow(), "requestAnimationFrame").and.callFake(
+        (callback) => {
+          frames.push(callback);
+          return -frames.length;
+        },
+      );
+      try {
+        pendingPatch.resolve();
+        await oldFocus;
+        for (const callback of oldFrames) callback(0);
+        expect(focus).not.toHaveBeenCalled();
+        expect(frames).toEqual([]);
+
+        await component.applyFilter();
+        expect(frames.length).toBe(1);
+        frames[0](1);
+        expect(focus).toHaveBeenCalledOnceWith({ preventScroll: true });
+      } finally {
+        frame.and.callThrough();
+      }
+    } finally {
+      await lumine.workspace.discardEditorWindows();
+    }
+  });
+
   async function waitForDataView(item, message = "the SQLite view") {
     await conditionPromise(() => {
       const component = item.component;

@@ -1,6 +1,6 @@
 /** @jsx etch.dom */
 const etch = require("@lumine-code/etch");
-const { CompositeDisposable, Disposable, TextBuffer } = require("lumine");
+const { AnimationFrame, CompositeDisposable, Disposable, TextBuffer } = require("lumine");
 const { BrowseClient } = require("./browse-client");
 const {
   DEFAULT_PAGE_SIZE: PAGE_ROWS,
@@ -36,6 +36,8 @@ class SQLiteViewComponent {
     this.filterColumnId = "";
     this.filterOperator = "eq";
     this.filterValue = "";
+    this.filterFocusFrame = new AnimationFrame();
+    this.filterFocusGeneration = 0;
     this.columnWidths = saved.columnWidths || {};
     this.sidebarWidth = Math.min(600, Math.max(180, Number(saved.sidebarWidth) || 260));
     this.showSystem = Boolean(saved.showSystem);
@@ -58,8 +60,12 @@ class SQLiteViewComponent {
     etch.initialize(this);
     this.subscriptions.add(
       lumine.views.addWindowParticipant(this.element, {
-        prepareWindowChange: () => this.stopSidebarResize(),
+        prepareWindowChange: () => {
+          this.cancelFilterFocus();
+          this.stopSidebarResize();
+        },
         didAttachToWindow: () => {
+          this.cancelFilterFocus();
           this.stopSidebarResize();
           this.observeSectionHeaderHeight();
         },
@@ -656,20 +662,28 @@ class SQLiteViewComponent {
   }
 
   async applyFilter() {
-    if (this.loading) return;
+    if (this.destroyed || this.loading) return;
     if (this.filterColumnId === "") {
+      const { ownerDocument } = this.element;
+      const generation = ++this.filterFocusGeneration;
+      const canFocus = () =>
+        !this.destroyed &&
+        !this.loading &&
+        this.filterFocusGeneration === generation &&
+        this.mode === "data" &&
+        this.filterColumnId === "" &&
+        this.element.isConnected &&
+        this.element.ownerDocument === ownerDocument;
       this.status = "Choose a filter column before applying the filter.";
       await this.patch();
-      this.filterFocusWindow?.cancelAnimationFrame(this.filterFocusFrame);
-      this.filterFocusWindow = this.element.ownerDocument.defaultView;
-      this.filterFocusFrame = this.filterFocusWindow.requestAnimationFrame(() => {
-        this.filterFocusFrame = null;
-        if (!this.destroyed && this.mode === "data") {
-          this.refs.filterColumn?.focus({ preventScroll: true });
-        }
-      });
+      if (canFocus()) {
+        this.filterFocusFrame.schedule(ownerDocument.defaultView, () => {
+          if (canFocus()) this.refs.filterColumn?.focus({ preventScroll: true });
+        });
+      }
       return;
     }
+    this.cancelFilterFocus();
     const columnId = Number(this.filterColumnId);
     const op = this.filterOperator;
     if (!Number.isInteger(columnId) || !op || this.filters.length >= 8) return;
@@ -679,6 +693,11 @@ class SQLiteViewComponent {
     this.filterValue = "";
     this.totalRows = null;
     await this.loadFirstPage(++this.pageGeneration);
+  }
+
+  cancelFilterFocus() {
+    this.filterFocusGeneration++;
+    this.filterFocusFrame.cancel();
   }
 
   async removeFilter(index) {
@@ -1030,6 +1049,7 @@ class SQLiteViewComponent {
       if (this.client.resume()) this.loadCatalog();
       return;
     }
+    this.cancelFilterFocus();
     this.suspendTimer = setTimeout(() => this.client.suspend(), 30_000);
   }
 
@@ -1652,7 +1672,7 @@ class SQLiteViewComponent {
     this.queryPreparation = null;
     this.retireBrowseOperations();
     this.pageGeneration += 1;
-    this.filterFocusWindow?.cancelAnimationFrame(this.filterFocusFrame);
+    this.filterFocusFrame.dispose();
     clearTimeout(this.suspendTimer);
     this.stopLoading();
     this.stopSidebarResize();
