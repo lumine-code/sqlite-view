@@ -13,6 +13,11 @@ describe("SQL query input syntax updates", () => {
     buffer.getLanguageMode().emitter.emit("did-change-highlighting", buffer.getRange());
     expect(changed).not.toHaveBeenCalled();
     view.editor.insertText(" ");
-    expect(changed).toHaveBeenCalledOnceWith(view.editor.getText());
+    const snapshot = buffer.getTextSnapshot();
+    expect(changed).toHaveBeenCalledOnceWith(snapshot);
+    expect(changed.calls.first().args[0]).toBe(snapshot);
+    expect(snapshot.toString()).toBe(view.editor.getText());
+    buffer.getLanguageMode().emitter.emit("did-change-highlighting", buffer.getRange());
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 });
