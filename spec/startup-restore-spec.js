@@ -25,9 +25,14 @@ describe("sqlite-view startup restoration", () => {
   });
 
   it("destroys a restored pane and its watcher when startup stops before activation", async () => {
+    const copy = view.copy();
+    const scan = spyOn(lumine.workspace, "getPaneItems").and.callThrough();
     await pack.deactivate();
     expect(view.destroyed).toBe(true);
     expect(view.fileSubscriptions.disposed).toBe(true);
     expect(view.subscriptions.disposed).toBe(true);
+    expect(copy.destroyed).toBe(true);
+    expect(copy.fileSubscriptions.disposed).toBe(true);
+    expect(scan).not.toHaveBeenCalled();
   });
 });
