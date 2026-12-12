@@ -6,7 +6,7 @@ const { statementAtSource, checkQueryLength } = require("./sql-source");
 const SQL_GRAMMAR_SCOPE = "source.sql";
 
 class QueryEditor {
-  constructor(props) {
+  constructor({ text = "", ...props }) {
     this.props = props;
     etch.initialize(this);
     this.editor = lumine.workspace.buildTextEditor({
@@ -18,19 +18,23 @@ class QueryEditor {
     this.editor.element.classList.add("sqlite-view-query-input");
     this.editor.element.setAttribute("input", "");
     this.applyGrammar();
-    this.editor.setText(TextBuffer.createTextSnapshot(props.text || ""));
+    this.text = text;
+    this.editor.setText(TextBuffer.createTextSnapshot(text));
     this.element.appendChild(this.editor.element);
     this.changeDisposable = this.editor.getBuffer().onDidChangeText(() => {
-      const source = this.editor.getBuffer().getTextSnapshot();
-      this.props.onDidChange?.(source.length <= 65536 ? source.toString() : source);
+      this.text = this.editor.getBuffer().getTextSnapshot();
+      this.props.onDidChange?.(this.text);
     });
   }
 
-  update(props) {
+  update({ text, ...props }) {
     this.props = props;
-    if (props.text !== undefined) {
-      const source = TextBuffer.createTextSnapshot(props.text);
+    // Grid updates feed the editor its own immutable query. Only an external
+    // replacement needs conversion or a content comparison.
+    if (text !== undefined && text !== this.text) {
+      const source = TextBuffer.createTextSnapshot(text);
       if (!source.equals(this.editor.getBuffer().getTextSnapshot())) this.editor.setText(source);
+      else this.text = text;
     }
     return Promise.resolve();
   }

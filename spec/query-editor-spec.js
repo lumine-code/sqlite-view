@@ -106,6 +106,25 @@ describe("SQLite query editor", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("does not rebuild a query for unrelated grid refreshes or lose a draft echoed by its owner", async () => {
+    const { TextBuffer } = require("lumine");
+    const original = "SELECT 1;".repeat(4096);
+    const changed = jasmine.createSpy("query changed");
+    component = new QueryEditor({ text: original, onDidChange: changed });
+    const snapshot = spyOn(TextBuffer, "createTextSnapshot").and.callThrough();
+    for (let i = 0; i < 32; i++) await component.update({ text: original, onDidChange: changed });
+    expect(snapshot).not.toHaveBeenCalled();
+    component.editor.insertText("-- draft\n");
+    const draft = changed.calls.mostRecent().args[0];
+    expect(typeof draft.chunks).toBe("function");
+    snapshot.calls.reset();
+    await component.update({ text: draft, onDidChange: changed });
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(component.editor.getText()).toContain("-- draft");
+    await component.update({ text: original, onDidChange: changed });
+    expect(component.editor.getText()).toBe(original);
+  });
+
   it("keeps a huge query snapshot editable while executing a small selection", async () => {
     const { TextBuffer } = require("lumine");
     let source = TextBuffer.createTextSnapshot("x".repeat(32768));

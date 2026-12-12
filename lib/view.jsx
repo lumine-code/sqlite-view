@@ -18,10 +18,9 @@ const LOADING_INDICATOR_DELAY_MS = 50;
 const LOADING_CELL = Object.freeze(["loading"]);
 
 class SQLiteViewComponent {
-  constructor(props) {
+  constructor({ state: saved = {}, copyState, ...props }) {
     this.props = props;
-    const saved = props.state || {};
-    this.pendingCopyState = props.copyState;
+    this.pendingCopyState = copyState;
     this.mode = saved.mode || "data";
     this.queryText = saved.queryTextSnapshot
       ? TextBuffer.createTextSnapshot(saved.queryTextSnapshot)
@@ -41,10 +40,10 @@ class SQLiteViewComponent {
     this.columnWidths = saved.columnWidths || {};
     this.sidebarWidth = Math.min(600, Math.max(180, Number(saved.sidebarWidth) || 260));
     this.showSystem = Boolean(saved.showSystem);
-    this.collapsedGroups = new Set(props.copyState?.collapsedGroups);
-    this.queryColumns = props.copyState?.queryColumns || [];
-    this.queryRows = props.copyState?.queryRows || [];
-    this.queryCellDetail = props.copyState?.queryCellDetail || null;
+    this.collapsedGroups = new Set(copyState?.collapsedGroups);
+    this.queryColumns = copyState?.queryColumns || [];
+    this.queryRows = copyState?.queryRows || [];
+    this.queryCellDetail = copyState?.queryCellDetail || null;
     this.queryError = null;
     this.status = "";
     this.loading = false;
@@ -1124,7 +1123,6 @@ class SQLiteViewComponent {
     const state = this.pendingCopyState;
     if (!state) return;
     this.pendingCopyState = null;
-    this.props.copyState = null;
     this.queryStale = state.queryStale;
     this.queryError = state.queryError;
     if (state.currentPage && state.description?.name === this.description?.name) {

@@ -311,6 +311,26 @@ describe("SQLite View integration", () => {
     expect(state.viewState.queryEditorHeight).toBeUndefined();
     expect(state.viewState).not.toEqual(jasmine.objectContaining({ history: jasmine.anything() }));
   });
+  it("captures the current unsaved SQL draft after a session restore and another render", async () => {
+    const item = main.deserialize({
+      path: files.databasePath,
+      viewState: { mode: "query", queryText: "SELECT 1" },
+    });
+    await lumine.workspace.open(item);
+    const editor = item.component.refs.queryEditor.editor;
+    editor.setText("SELECT 'draft'");
+    await item.component.patch();
+    expect(item.serialize().viewState.queryText).toBe("SELECT 'draft'");
+    const copy = item.copy();
+    try {
+      editor.setText("SELECT 'later'");
+      expect(copy.serialize().viewState.queryText).toBe("SELECT 'draft'");
+      expect(item.serialize().viewState.queryText).toBe("SELECT 'later'");
+    } finally {
+      copy.destroy();
+    }
+  });
+
   it("retains large query roots through capture and pane copies", async () => {
     const { TextBuffer } = require("lumine");
     const item = await lumine.workspace.open(files.databasePath);
