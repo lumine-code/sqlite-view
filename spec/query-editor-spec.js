@@ -71,6 +71,41 @@ describe("SQLite query editor", () => {
     grammarAdded({ scopeName: "source.sql" });
     expect(assign).not.toHaveBeenCalled();
   });
+
+  it("skips an empty range and keeps the cursor fallback for whitespace", () => {
+    const statementAt = jasmine.createSpy("statementAt").and.returnValue("SELECT 1;");
+    const text = "SELECT 1;   SELECT 2;";
+    component = new QueryEditor({ text, statementAt });
+    const { editor } = component;
+    editor.setCursorBufferPosition([0, 5]);
+    const read = spyOn(editor.getBuffer(), "getTextInRange").and.callThrough();
+    expect(component.getStatementSource()).toBe("SELECT 1;");
+    expect(statementAt).toHaveBeenCalledWith(text, 5);
+    expect(read).not.toHaveBeenCalled();
+    editor.setSelectedBufferRange(
+      [
+        [0, 9],
+        [0, 12],
+      ],
+      { reversed: true },
+    );
+    expect(component.getStatementSource()).toBe("SELECT 1;");
+    expect(statementAt).toHaveBeenCalledWith(text, 9);
+    editor.setSelectedBufferRange([
+      [0, 9],
+      [0, text.length],
+    ]);
+    expect(component.getStatementSource()).toBe("   SELECT 2;");
+  });
+
+  it("rejects a selection over the query limit before extracting it", () => {
+    component = new QueryEditor({ text: "x".repeat(1024 * 1024) + "\n" });
+    component.editor.selectAll();
+    const read = spyOn(component.editor.getBuffer(), "getTextInRange").and.callThrough();
+    expect(() => component.getStatementSource()).toThrowError(/1 Mi UTF-16/);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("keeps a huge query snapshot editable while executing a small selection", async () => {
     const { TextBuffer } = require("lumine");
     let source = TextBuffer.createTextSnapshot("x".repeat(32768));

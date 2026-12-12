@@ -36,18 +36,17 @@ class QueryEditor {
   }
 
   getStatementSource({ signal } = {}) {
-    const buffer = this.editor.getBuffer(),
-      range = this.editor.getSelectedBufferRange();
-    const revision = buffer.getTextRevision();
-    checkQueryLength(
-      buffer.characterIndexForPosition(range.end) - buffer.characterIndexForPosition(range.start),
-    );
-    const selected = buffer.getTextInRange(range);
-    if (selected.trim()) return selected;
-    const point = this.editor.getCursorBufferPosition();
-    const index = this.editor.getBuffer().characterIndexForPosition(point);
+    const buffer = this.editor.getBuffer();
+    const range = this.editor.getSelectedBufferRange();
+    if (!range.isEmpty()) {
+      checkQueryLength(buffer.getTextLengthInRange(range));
+      const selected = buffer.getTextInRange(range);
+      if (/\S/.test(selected)) return selected;
+    }
+    const index = buffer.characterIndexForPosition(this.editor.getCursorBufferPosition());
     const source = buffer.getTextSnapshot();
     if (source.length <= 65536) return this.props.statementAt(source.toString(), index);
+    const revision = buffer.getTextRevision();
     return statementAtSource(source, index, {
       signal,
       isCurrent: () =>
