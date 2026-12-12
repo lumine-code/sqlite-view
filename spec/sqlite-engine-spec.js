@@ -312,6 +312,20 @@ describe("SQLite engine", () => {
     });
   });
 
+  for (const [operation, stage, start] of [
+    ["browse", "fingerprint", (path) => new BrowseEngine({ path })],
+    ["browse", "dataVersion", (path) => new BrowseEngine({ path })],
+    ["query", "dataVersion", (path) => runQuery({ path, sql: "SELECT 1" })],
+  ]) {
+    it(`closes the native database when ${stage} fails during ${operation} startup`, () => {
+      const read = spyOn(ReadonlyDatabase.prototype, stage).and.throwError("Cannot read database");
+      expect(() => start(fixture.filePath)).toThrowError("Cannot read database");
+      const database = read.calls.first().object;
+      engines.push(database);
+      expect(database.db.isOpen).toBeFalse();
+    });
+  }
+
   it("opens defensively and authorizes only read queries", () => {
     const database = new ReadonlyDatabase(fixture.filePath);
     engines.push({ close: () => database.close() });
