@@ -56,8 +56,8 @@
     }
   },
   "dependencies": {
-    "@lumine-code/canvas-grid": "github:lumine-code/canvas-grid#230932578ed132bbc5af5c90ebd4b6c9773523fa",
-    "@lumine-code/etch": "github:lumine-code/etch#4226e6da8dbd969404f6ae1b49a95cde468699e5"
+    "@lumine-code/canvas-grid": "github:lumine-code/canvas-grid#f3567cba50a9aab3d9c91ca06b0183748cf21662",
+    "@lumine-code/etch": "github:lumine-code/etch#94bc4a3ae00e40af71133ccdff4b4e81c37625fb"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
