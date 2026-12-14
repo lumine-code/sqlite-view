@@ -138,7 +138,8 @@
   text-align: left;
 }
 
-.sqlite-view-object:not(.selected):hover {
+.sqlite-view-object:not(.selected):hover:where(:not([data-scroll-hover-muted] *)),
+.sqlite-view-object:not(.selected)[data-scroll-hover] {
   background: var(--background-color-highlight);
 }
 
