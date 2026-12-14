@@ -12,8 +12,8 @@ const QueryEditor = require("./query-editor");
 const SelectBox = require("./select-box");
 const { statementAt } = require("./sql-statement");
 
-const COLUMN_TILE = 32;
-const MAX_PAGE_COLUMN_TILES = 2;
+const { MAX_PAGE_COLUMNS: COLUMN_TILE } = require("./sqlite/constants");
+const TILE_CACHE_FLOOR = 2;
 const LOADING_INDICATOR_DELAY_MS = 50;
 const LOADING_CELL = Object.freeze(["loading"]);
 
@@ -51,7 +51,7 @@ class SQLiteViewComponent {
     this.loadingIndicatorDelay = LOADING_INDICATOR_DELAY_MS;
     this.fileAvailable = true;
     this.tileClock = 0;
-    this.nextPageId = 1;
+    this.copyTiles = new WeakMap();
     this.pageGeneration = 0;
     this.dataKey = 0;
     this.subscriptions = new CompositeDisposable();
@@ -368,7 +368,7 @@ class SQLiteViewComponent {
     generation = this.pageGeneration,
     totalRows = this.totalRows,
   ) {
-    const tileIndex = Math.floor((this.visibleColumns?.start || 0) / COLUMN_TILE);
+    const [tileIndex = 0] = this.visibleTileIndexes();
     const result = await this.fetchPageTile(direction, cursor, tileIndex, totalRows);
     if (!result || generation !== this.pageGeneration) return null;
     const columnCount = this.description?.columns?.length || 0;
@@ -382,7 +382,7 @@ class SQLiteViewComponent {
       request: { direction, cursor, totalRows },
       loadedTiles: new Map(),
       pendingTiles: new Map(),
-      cacheId: this.nextPageId++,
+      generation,
     };
     this.applyPageTile(page, result, tileIndex);
     return page;
@@ -432,32 +432,38 @@ class SQLiteViewComponent {
     page.loadedTiles.set(tileIndex, ++this.tileClock);
   }
 
-  async ensurePageTile(page, tileIndex, generation = this.pageGeneration, replaceKey = null) {
-    if (!page || page.loadedTiles.has(tileIndex)) {
-      if (page) {
-        page.loadedTiles.set(tileIndex, ++this.tileClock);
-        if (replaceKey) this.client.cancelQueued(replaceKey);
-      }
-      return;
+  async ensurePageTile(page, tileIndex, { required = false } = {}) {
+    const queued = page.pendingTiles.get(tileIndex);
+    if (queued) {
+      queued.required ||= required;
+      return queued.promise;
     }
-    if (page.pendingTiles.has(tileIndex)) return page.pendingTiles.get(tileIndex).promise;
-    const entry = { promise: null, replaceKey };
+    // Keep the request identity independent of its position in the viewport.
+    // A copy in progress still needs its tile after the user scrolls away.
+    const entry = { promise: null, required };
+    const current = () =>
+      page.generation === this.pageGeneration &&
+      [this.currentPage, this.previousPage, this.nextPage].includes(page);
     const pending = this.fetchPageTile(
       page.request.direction,
       page.request.cursor,
       tileIndex,
       page.request.totalRows,
-      { replaceKey },
+      { replaceKey: entry },
     )
-      .then((result) => {
-        if (!result || generation !== this.pageGeneration) return;
+      .then(async (result) => {
+        if (!result || !current()) return;
+        const keep = new Set(this.visibleTileIndexes());
+        if (!keep.has(tileIndex)) return result;
         this.applyPageTile(page, result, tileIndex);
-        this.trimPageTiles(page, new Set(this.visibleTileIndexes()));
+        this.trimPageTiles(page, keep);
+        this.checkPageBoundaries();
         this.dataKey += 1;
-        return this.patch();
+        await this.patch();
+        return result;
       })
       .catch((error) => {
-        if (generation === this.pageGeneration && error.code !== "SUPERSEDED") {
+        if (current() && error.code !== "SUPERSEDED") {
           this.setError(error);
         }
         throw error;
@@ -473,25 +479,35 @@ class SQLiteViewComponent {
   visibleTileIndexes(range = this.visibleColumns) {
     const count = this.description?.columns?.length || 0;
     if (!count) return [];
-    const start = Math.max(0, Math.min(count - 1, range?.start || 0));
-    const end = Math.max(start + 1, Math.min(count, range?.end || Math.min(COLUMN_TILE, count)));
+    const start = Math.max(0, Math.min(count - 1, range?.visibleStart ?? range?.start ?? 0));
+    const end = Math.max(
+      start + 1,
+      Math.min(count, range?.visibleEnd ?? range?.end ?? COLUMN_TILE),
+    );
+    const first = Math.floor(start / COLUMN_TILE);
+    const last = Math.floor((end - 1) / COLUMN_TILE);
     const result = [];
-    for (
-      let tile = Math.floor(start / COLUMN_TILE);
-      tile <= Math.floor((end - 1) / COLUMN_TILE);
-      tile++
-    ) {
-      result.push(tile);
+    for (let tile = first; tile <= last; tile++) result.push(tile);
+    // CanvasGrid reports half-open visible and overscan ranges. Always serve
+    // the visible tiles first, spending a spare slot on the nearer neighbor.
+    if (result.length < TILE_CACHE_FLOOR) {
+      const left = first > 0 && range?.start < first * COLUMN_TILE;
+      const right = Math.min(count, range?.end ?? end) > (last + 1) * COLUMN_TILE;
+      if (left && (!right || start - first * COLUMN_TILE < (last + 1) * COLUMN_TILE - end))
+        result.push(first - 1);
+      else if (right) result.push(last + 1);
     }
-    return result.slice(0, MAX_PAGE_COLUMN_TILES);
+    return result;
   }
 
   trimPageTiles(page, keep) {
-    while (page.loadedTiles.size > MAX_PAGE_COLUMN_TILES) {
-      const candidates = [...page.loadedTiles].filter(([tile]) => !keep.has(tile));
-      const [tile] = (candidates.length ? candidates : [...page.loadedTiles]).sort(
-        (left, right) => left[1] - right[1],
-      )[0];
+    const capacity = Math.max(TILE_CACHE_FLOOR, keep.size);
+    if (page.loadedTiles.size <= capacity) return;
+    const candidates = [...page.loadedTiles]
+      .filter(([tile]) => !keep.has(tile))
+      .sort((left, right) => left[1] - right[1]);
+    for (const [tile] of candidates) {
+      if (page.loadedTiles.size <= capacity) break;
       page.loadedTiles.delete(tile);
       const start = tile * COLUMN_TILE;
       const end = Math.min(start + COLUMN_TILE, this.description.columns.length);
@@ -501,30 +517,36 @@ class SQLiteViewComponent {
 
   handleVisibleColumns(range) {
     this.visibleColumns = range;
-    const generation = this.pageGeneration;
-    const pages = [this.previousPage, this.currentPage, this.nextPage].filter(Boolean);
+    const tiles = new Set(this.visibleTileIndexes(range));
+    const pages = [this.currentPage, this.previousPage, this.nextPage].filter(
+      (page) => page?.generation === this.pageGeneration,
+    );
     for (const page of pages) {
-      const tiles = this.visibleTileIndexes(range);
-      const desired = new Map(
-        tiles.map((tile, index) => [tile, `visible:${page.cacheId}:${index}`]),
-      );
       for (const [tile, entry] of page.pendingTiles) {
-        const desiredKey = desired.get(tile);
-        if (entry.replaceKey && entry.replaceKey !== desiredKey) {
-          if (this.client.cancelQueued(entry.replaceKey)) page.pendingTiles.delete(tile);
-        }
+        if (!entry.required && !tiles.has(tile) && this.client.cancelQueued(entry))
+          page.pendingTiles.delete(tile);
       }
-      for (let index = tiles.length; index < MAX_PAGE_COLUMN_TILES; index++) {
-        this.client.cancelQueued(`visible:${page.cacheId}:${index}`);
+      // Shrinking a viewport may require eviction without any new I/O.
+      this.trimPageTiles(page, tiles);
+    }
+    for (const tile of tiles) {
+      for (const page of pages) {
+        if (page.loadedTiles.has(tile)) page.loadedTiles.set(tile, ++this.tileClock);
+        else if (!page.pendingTiles.has(tile)) this.ensurePageTile(page, tile).catch(() => {});
       }
-      for (let index = 0; index < tiles.length; index++) {
-        this.ensurePageTile(
-          page,
-          tiles[index],
-          generation,
-          `visible:${page.cacheId}:${index}`,
-        ).catch(() => {});
-      }
+    }
+  }
+
+  checkPageBoundaries() {
+    // A byte-limited tile can shorten an already displayed page. Never
+    // concatenate rows on opposite sides of a gap into one grid window.
+    if (this.previousPage && this.previousPage.after?.offset !== this.currentPage.before?.offset) {
+      this.previousPage = null;
+      this.prefetch("previous");
+    }
+    if (this.nextPage && this.nextPage.before?.offset !== this.currentPage.after?.offset) {
+      this.nextPage = null;
+      this.prefetch("next");
     }
   }
 
@@ -535,10 +557,25 @@ class SQLiteViewComponent {
       const start = Number(candidate.before?.offset || 0);
       return absoluteRow >= start && absoluteRow < start + candidate.rows.length;
     });
-    if (!page) throw new Error("The selected row is outside the loaded SQLite window.");
-    await this.ensurePageTile(page, Math.floor(columnIndex / COLUMN_TILE));
-    const localRow = absoluteRow - Number(page.before?.offset || 0);
-    return page.rows[localRow]?.cells[columnIndex] ?? null;
+    if (!page || page.generation !== this.pageGeneration)
+      throw new Error("The selected row is outside the loaded SQLite window.");
+    const tile = Math.floor(columnIndex / COLUMN_TILE);
+    if (page.loadedTiles.has(tile))
+      return page.rows[absoluteRow - Number(page.before.offset)].cells[columnIndex];
+    // Retain at most one extra tile per page for copying adjacent cells.
+    // Offscreen copies must not evict visible data or return loading markers.
+    let copy = this.copyTiles.get(page);
+    if (copy?.tile !== tile) {
+      const result = await this.ensurePageTile(page, tile, { required: true });
+      if (!result || page.generation !== this.pageGeneration)
+        throw new Error("The selected SQLite page changed while copying.");
+      copy = { tile, result };
+      this.copyTiles.set(page, copy);
+    }
+    const { result } = copy;
+    const row = result.rows[absoluteRow - Number(result.before?.offset || 0)];
+    if (!row) throw new Error("The selected row is outside the loaded SQLite window.");
+    return row.cells[columnIndex % COLUMN_TILE];
   }
 
   async loadFirstPage(generation = ++this.pageGeneration, { continueLoading = false } = {}) {
@@ -557,35 +594,44 @@ class SQLiteViewComponent {
       this.dataKey += 1;
       this.updatePageStatus();
       await this.patch();
-      this.prefetchNext(generation);
+      this.prefetch("next", generation);
     } catch (error) {
       if (generation === this.pageGeneration) this.setError(error);
     }
   }
 
-  async prefetchNext(generation = this.pageGeneration) {
-    if (!this.currentPage?.hasNext || this.nextPage || this.destroyed) return;
-    try {
-      const page = await this.requestPage("next", this.currentPage.after, generation);
-      if (page && generation === this.pageGeneration) {
-        this.nextPage = page;
-        this.dataKey += 1;
-        this.patch();
-      }
-    } catch {
-      // Prefetch is opportunistic. A foreground navigation reports its own error.
+  async adjacentPage(direction, generation) {
+    const current = this.currentPage;
+    const next = direction === "next";
+    const boundary = next ? "after" : "before";
+    while (
+      current &&
+      !this.destroyed &&
+      generation === this.pageGeneration &&
+      this.currentPage === current
+    ) {
+      const cached = next ? this.nextPage : this.previousPage;
+      if (cached) return cached;
+      if (!(next ? current.hasNext : current.hasPrevious)) return null;
+      const cursor = current[boundary];
+      const page = await this.requestPage(direction, cursor, generation);
+      // Another column tile may have shortened this page during the read.
+      if (current[boundary] === cursor) return page;
     }
+    return null;
   }
 
-  async prefetchPrevious(generation = this.pageGeneration) {
-    if (!this.currentPage?.hasPrevious || this.previousPage || this.destroyed) return;
+  async prefetch(direction, generation = this.pageGeneration) {
+    const current = this.currentPage;
+    const slot = direction === "next" ? "nextPage" : "previousPage";
+    if (this[slot]) return;
     try {
-      const page = await this.requestPage("previous", this.currentPage.before, generation);
-      if (page && generation === this.pageGeneration) {
-        this.previousPage = page;
-        this.dataKey += 1;
-        this.patch();
-      }
+      const page = await this.adjacentPage(direction, generation);
+      if (!page || this[slot] || current !== this.currentPage || generation !== this.pageGeneration)
+        return;
+      this[slot] = page;
+      this.dataKey += 1;
+      this.patch();
     } catch {
       // Prefetch is opportunistic. A foreground navigation reports its own error.
     }
@@ -597,8 +643,7 @@ class SQLiteViewComponent {
     this.startLoading("Loading rows…");
     await this.patch();
     try {
-      const next =
-        this.nextPage || (await this.requestPage("next", this.currentPage.after, generation));
+      const next = await this.adjacentPage("next", generation);
       if (!next || generation !== this.pageGeneration) return;
       this.previousPage = this.currentPage;
       this.currentPage = next;
@@ -607,7 +652,7 @@ class SQLiteViewComponent {
       this.dataKey += 1;
       this.updatePageStatus();
       await this.patch();
-      this.prefetchNext(generation);
+      this.prefetch("next", generation);
     } catch (error) {
       if (generation === this.pageGeneration) this.setError(error);
     }
@@ -619,9 +664,7 @@ class SQLiteViewComponent {
     this.startLoading("Loading rows…");
     await this.patch();
     try {
-      const previous =
-        this.previousPage ||
-        (await this.requestPage("previous", this.currentPage.before, generation));
+      const previous = await this.adjacentPage("previous", generation);
       if (!previous || generation !== this.pageGeneration) return;
       this.nextPage = this.currentPage;
       this.currentPage = previous;
@@ -630,7 +673,7 @@ class SQLiteViewComponent {
       this.dataKey += 1;
       this.updatePageStatus();
       await this.patch();
-      this.prefetchPrevious(generation);
+      this.prefetch("previous", generation);
     } catch (error) {
       if (generation === this.pageGeneration) this.setError(error);
     }
@@ -771,7 +814,7 @@ class SQLiteViewComponent {
         this.currentPage = last;
         this.previousPage = null;
         this.nextPage = null;
-        this.prefetchPrevious(generation);
+        this.prefetch("previous", generation);
       }
       this.dataKey += 1;
       this.updatePageStatus();
@@ -789,6 +832,10 @@ class SQLiteViewComponent {
   }
 
   retireBrowseOperations() {
+    for (const page of [this.previousPage, this.currentPage, this.nextPage]) {
+      if (!page) continue;
+      for (const entry of page.pendingTiles.values()) this.client.cancelQueued(entry);
+    }
     const count = this.countRequest;
     this.countRequest = null;
     this.cellRequest = null;
@@ -1130,6 +1177,8 @@ class SQLiteViewComponent {
       this.retireBrowseOperations();
       this.pageGeneration++;
       for (const page of [state.previousPage, state.currentPage, state.nextPage].filter(Boolean)) {
+        page.generation = this.pageGeneration;
+        this.tileClock = Math.max(this.tileClock, ...page.loadedTiles.values());
         for (const cursor of [page.before, page.after, page.request?.cursor].filter(Boolean))
           cursor.revision = revision;
       }

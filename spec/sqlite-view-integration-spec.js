@@ -18,7 +18,7 @@ function fixture() {
      INSERT INTO records SELECT value, 'row-' || value FROM sequence;
      CREATE INDEX records_name_index ON records(name);
      CREATE TABLE wide(id INTEGER PRIMARY KEY, ${wideColumns});
-     INSERT INTO wide(id) VALUES(1);`,
+     INSERT INTO wide(id, c65, c97) VALUES(1, 65, 97);`,
   );
   database.close();
   fs.copyFileSync(databasePath, customPath);
@@ -794,6 +794,97 @@ describe("SQLite View integration", () => {
     });
     expect(resolved).toBeNull();
     expect(page.loadedTiles.size).toBeLessThanOrEqual(2);
+  });
+
+  it("prioritizes actual columns over overscan, expands for wide viewports and trims on shrink", async () => {
+    const item = await lumine.workspace.open(files.databasePath);
+    await waitForDataView(item);
+    const component = item.component;
+    await component.selectObject("wide");
+    await waitForDataView(item);
+    const page = component.currentPage;
+    const grid = component.refs.dataGrid;
+    grid.resize(900, 400);
+    const visible = spyOn(grid, "visibleColumns");
+    async function show(firstColumn, lastColumn, expected) {
+      visible.and.returnValue({ firstColumn, lastColumn });
+      grid.notifyVisibleColumns();
+      await conditionPromise(
+        () => !page.pendingTiles.size && expected.every((tile) => page.loadedTiles.has(tile)),
+        "all requested columns to load",
+      );
+      expect([...page.loadedTiles.keys()].sort()).toEqual(expected);
+      expect(page.rows[0].cells.slice(firstColumn, lastColumn + 1)).not.toContain(["loading"]);
+    }
+
+    await show(33, 64, [1, 2]);
+    expect(component.visibleColumns).toEqual(
+      jasmine.objectContaining({
+        start: 31,
+        end: 67,
+        visibleStart: 33,
+        visibleEnd: 65,
+      }),
+    );
+    expect(
+      await component.resolveGridCell({ absoluteRow: 0, columnIndex: 97, value: ["loading"] }),
+    ).toEqual(["i", "97"]);
+    expect([...page.loadedTiles.keys()].sort()).toEqual([1, 2]);
+    await show(31, 65, [0, 1, 2]);
+    expect(page.rows[0].cells[65]).toEqual(["i", "65"]);
+    await show(0, 99, [0, 1, 2, 3]);
+    await show(63, 63, [1, 2]);
+    expect(page.rows[0].cells[97]).toEqual(["loading"]);
+    await show(95, 98, [2, 3]);
+    expect(page.rows[0].cells[97]).toEqual(["i", "97"]);
+    expect(component.visibleTileIndexes({ start: 32, end: 64 })).toEqual([1]);
+    expect(component.visibleTileIndexes({ start: 31, end: 65 })).toEqual([0, 1, 2]);
+    expect(
+      component.visibleTileIndexes({ start: 30, end: 35, visibleStart: 32, visibleEnd: 33 }),
+    ).toEqual([1, 0]);
+    expect(
+      component.visibleTileIndexes({ start: 97, end: 101, visibleStart: 99, visibleEnd: 100 }),
+    ).toEqual([3]);
+  });
+
+  it("does not publish a delayed prefetch after navigation has moved the window", async () => {
+    const item = await lumine.workspace.open(files.databasePath);
+    await waitForDataView(item);
+    const component = item.component;
+    await conditionPromise(() => component.nextPage);
+    const next = component.nextPage;
+    component.nextPage = null;
+    const delayed = Promise.withResolvers();
+    spyOn(component, "requestPage").and.returnValues(delayed.promise, Promise.resolve(next));
+    const pending = component.prefetch("next");
+    await component.next();
+    delayed.resolve(next);
+    await pending;
+    expect(component.currentPage).toBe(next);
+    expect(component.nextPage).toBeNull();
+    expect(component.refs.dataGrid.rowCount).toBe(300);
+  });
+
+  it("replaces a prefetched neighbor when a tile shortens the current page", async () => {
+    const item = await lumine.workspace.open(files.databasePath);
+    await waitForDataView(item);
+    const component = item.component;
+    await conditionPromise(() => component.nextPage);
+    expect(component.nextPage.before.offset).toBe("256");
+    const short = await component.client.request("page", {
+      source: { schema: "main", name: "records" },
+      columnIds: [0, 1],
+      direction: "first",
+      rowLimit: 100,
+    });
+    component.applyPageTile(component.currentPage, short, 0);
+    component.checkPageBoundaries();
+    expect(component.nextPage).toBeNull();
+    await conditionPromise(() => component.nextPage?.before.offset === "100");
+    await waitForDataView(item);
+    expect(component.currentPage.rows.at(-1).cells[0]).toEqual(["i", "100"]);
+    expect(component.nextPage.rows[0].cells[0]).toEqual(["i", "101"]);
+    expect(component.refs.dataGrid.rowCount).toBe(300);
   });
 
   it("runs the statement under the cursor", async () => {
