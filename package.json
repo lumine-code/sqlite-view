@@ -56,7 +56,7 @@
     }
   },
   "dependencies": {
-    "@lumine-code/canvas-grid": "github:lumine-code/canvas-grid#f3567cba50a9aab3d9c91ca06b0183748cf21662",
+    "@lumine-code/canvas-grid": "github:lumine-code/canvas-grid#200586cfa0283fd4464c56c79b3f72fc1f150d8f",
     "@lumine-code/etch": "github:lumine-code/etch#b4d60606d29309ea4e8923d770d80b85a7ac1bb4"
   },
   "devDependencies": {
