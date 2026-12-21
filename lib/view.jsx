@@ -1295,7 +1295,13 @@ class SQLiteViewComponent {
             />
           </label>
         </div>
-        <div className="sqlite-view-object-list" role="tree" tabIndex="0" ref="sidebar">
+        <div
+          className="sqlite-view-object-list"
+          attributes={{ "data-scroll-wheel": "" }}
+          role="tree"
+          tabIndex="0"
+          ref="sidebar"
+        >
           {groups.map(([label, objects]) => (
             <div className="sqlite-view-object-group" role="group">
               <div
@@ -1544,7 +1550,10 @@ class SQLiteViewComponent {
   renderStructure() {
     const description = this.getDisplayState().description;
     return (
-      <section className={`sqlite-view-structure ${this.mode === "structure" ? "" : "is-hidden"}`}>
+      <section
+        attributes={{ "data-scroll-wheel": "" }}
+        className={`sqlite-view-structure ${this.mode === "structure" ? "" : "is-hidden"}`}
+      >
         {description ? (
           <div>
             <h2>{description.name}</h2>
