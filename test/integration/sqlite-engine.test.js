@@ -579,10 +579,7 @@ describe("SQLite engine", () => {
     assert.deepEqual(encodeScalar(-Infinity, "real"), ["r", "-Infinity"]);
     assert.deepEqual(gridCell("zażółć\0gęślą"), ["t", "zażółć\0gęślą", 0]);
     const emoji = gridCell("😀".repeat(4097));
-    assert.equal(
-      ((item) => item.size ?? item.length ?? Object.keys(item).length)(Array.from(emoji[1])),
-      4096,
-    );
+    assert.equal(Array.from(emoji[1]).length, 4096);
     assert.equal(emoji[2], 1);
   });
 

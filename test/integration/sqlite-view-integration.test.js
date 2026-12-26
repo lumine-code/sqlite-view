@@ -1206,12 +1206,7 @@ describe("SQL statement selection", () => {
   });
 
   it("does not split semicolons inside quoted identifiers", { timeout: 15000 }, () => {
-    assert.equal(
-      ((item) => item.size ?? item.length ?? Object.keys(item).length)(
-        splitStatements("SELECT [semi;colon], `also;quoted`; SELECT 2"),
-      ),
-      2,
-    );
+    assert.equal(splitStatements("SELECT [semi;colon], `also;quoted`; SELECT 2").length, 2);
   });
 
   it("returns the statement containing the cursor", { timeout: 15000 }, () => {
