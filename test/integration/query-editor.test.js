@@ -1,6 +1,5 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { isDeepStrictEqual } = require("node:util");
 describe("SQLite query editor", () => {
   let component;
   let languageSqlWasActive;
@@ -42,22 +41,14 @@ describe("SQLite query editor", () => {
     });
 
     assert.equal(typeof grammarAdded, "function");
-    assert.deepEqual(
-      assign.mock.calls.map((call) => call.arguments),
-      [[component.editor.getBuffer(), "source.sql"]],
-    );
+    assert.deepEqual(globalThis.callArgs(assign), [[component.editor.getBuffer(), "source.sql"]]);
     grammarAdded({ scopeName: "source.js" });
     assert.equal(assign.mock.callCount(), 1);
 
     grammarAvailable = true;
     grammarAdded({ scopeName: "source.sql" });
 
-    assert.ok(
-      ((calls, expected) => calls.some((call) => isDeepStrictEqual(call.arguments, expected)))(
-        assign.mock.calls,
-        [component.editor.getBuffer(), "source.sql"],
-      ),
-    );
+    globalThis.assertCalledWith(assign, component.editor.getBuffer(), "source.sql");
     assert.equal(component.editor.getGrammar().scopeName, "source.sql");
     assert.equal(component.editor.getText(), "SELECT 1");
     assert.equal(dispose.mock.callCount(), 1);
@@ -93,7 +84,7 @@ describe("SQLite query editor", () => {
     editor.setCursorBufferPosition([0, 5]);
     const read = t.mock.method(editor.getBuffer(), "getTextInRange");
     assert.equal(component.getStatementSource(), "SELECT 1;");
-    assert.ok(statementAt.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [text, 5])));
+    globalThis.assertCalledWith(statementAt, text, 5);
     assert.equal(read.mock.callCount(), 0);
     editor.setSelectedBufferRange(
       [
@@ -103,7 +94,7 @@ describe("SQLite query editor", () => {
       { reversed: true },
     );
     assert.equal(component.getStatementSource(), "SELECT 1;");
-    assert.ok(statementAt.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [text, 9])));
+    globalThis.assertCalledWith(statementAt, text, 9);
     editor.setSelectedBufferRange([
       [0, 9],
       [0, text.length],

@@ -238,10 +238,7 @@ describe("SQLite engine", () => {
         queued = client.request("describe", { name: "items" }).catch((error) => error);
         const failure = await failTask(retired);
         assert.equal(await within(active, "the interrupted browse rejection"), failure);
-        assert.deepEqual(
-          reported.mock.calls.map((call) => call.arguments),
-          [[failure]],
-        );
+        assert.deepEqual(globalThis.callArgs(reported), [[failure]]);
         assert.notEqual(client.task, retired);
         track(client.task);
         retiredCallback({ error: { code: "OLD", message: "Retired browse result" } });

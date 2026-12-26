@@ -51,7 +51,7 @@ describe("SQLite View integration", () => {
       const lease = item.onDidChangeMetadata(changed);
       try {
         await item.component.loadCatalog();
-        assert.ok(changed.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [])));
+        globalThis.assertCalledWith(changed);
         lease.dispose();
         changed.mock.resetCalls();
         await item.component.loadCatalog();
@@ -136,10 +136,7 @@ describe("SQLite View integration", () => {
           await component.applyFilter();
           assert.equal(frames.length, 1);
           frames[0](1);
-          assert.deepEqual(
-            focus.mock.calls.map((call) => call.arguments),
-            [[{ preventScroll: true }]],
-          );
+          assert.deepEqual(globalThis.callArgs(focus), [[{ preventScroll: true }]]);
         } finally {
           frame.mock.restore();
         }
@@ -736,13 +733,10 @@ describe("SQLite View integration", () => {
       });
       lumine.commands.dispatch(grid.element, "core:select-up");
       lumine.commands.dispatch(grid.element, "core:select-left");
-      assert.deepEqual(
-        move.mock.calls.map((call) => call.arguments),
-        [
-          [-1, 0, true],
-          [0, -1, true],
-        ],
-      );
+      assert.deepEqual(globalThis.callArgs(move), [
+        [-1, 0, true],
+        [0, -1, true],
+      ]);
       assert.deepEqual(grid.publicActiveCell(), {
         row: 1,
         column: 0,

@@ -43,10 +43,7 @@ describe("SQLite CanvasGrid adapter", () => {
     grid.moveActiveSelectionTo(0, 0);
     reveal.mock.resetCalls();
     grid.moveActiveSelection(-1, 0);
-    assert.deepEqual(
-      reveal.mock.calls.map((call) => call.arguments),
-      [[grid.scrollElement]],
-    );
+    assert.deepEqual(globalThis.callArgs(reveal), [[grid.scrollElement]]);
     grid.destroy();
     reveal.mock.resetCalls();
     grid.navigate(1, 0);

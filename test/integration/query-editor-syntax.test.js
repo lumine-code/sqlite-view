@@ -15,10 +15,7 @@ describe("SQL query input syntax updates", () => {
     assert.equal(changed.mock.callCount(), 0);
     view.editor.insertText(" ");
     const snapshot = buffer.getTextSnapshot();
-    assert.deepEqual(
-      changed.mock.calls.map((call) => call.arguments),
-      [[snapshot]],
-    );
+    assert.deepEqual(globalThis.callArgs(changed), [[snapshot]]);
     assert.equal(changed.mock.calls.at(0).arguments[0], snapshot);
     assert.equal(snapshot.toString(), view.editor.getText());
     buffer.getLanguageMode().emitter.emit("did-change-highlighting", buffer.getRange());
