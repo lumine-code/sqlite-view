@@ -1,7 +1,9 @@
 "use strict";
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
 
 const { Buffer } = require("node:buffer");
-const { decodeScalar, encodeScalar } = require("../lib/sqlite/values");
+const { decodeScalar, encodeScalar } = require("../../lib/sqlite/values");
 
 describe("SQLite scalar BLOB bytes", () => {
   const viewTypes = [
@@ -31,8 +33,8 @@ describe("SQLite scalar BLOB bytes", () => {
       const expected = Buffer.from(bytes.subarray(offset, offset + view.byteLength));
       for (const type of [null, "blob"]) {
         const encoded = JSON.parse(JSON.stringify(encodeScalar(view, type)));
-        expect(encoded).toEqual(["b", expected.toString("base64")]);
-        expect(decodeScalar(encoded).equals(expected)).toBe(true);
+        assert.deepEqual(encoded, ["b", expected.toString("base64")]);
+        assert.equal(decodeScalar(encoded).equals(expected), true);
       }
     });
   }
@@ -41,21 +43,21 @@ describe("SQLite scalar BLOB bytes", () => {
     const storage = Buffer.from([255, 17, 34, 51, 254]);
     const value = storage.subarray(1, 4);
     const encoded = JSON.parse(JSON.stringify(encodeScalar(value)));
-    expect(encoded).toEqual(["b", "ESIz"]);
-    expect(decodeScalar(encoded).equals(value)).toBe(true);
+    assert.deepEqual(encoded, ["b", "ESIz"]);
+    assert.equal(decodeScalar(encoded).equals(value), true);
   });
 
   it("encodes empty offset views as empty BLOBs", () => {
     const storage = new ArrayBuffer(16);
     for (const value of [new DataView(storage, 3, 0), new Uint16Array(storage, 2, 0)]) {
-      expect(encodeScalar(value)).toEqual(["b", ""]);
-      expect(decodeScalar(encodeScalar(value)).length).toBe(0);
+      assert.deepEqual(encodeScalar(value), ["b", ""]);
+      assert.equal(decodeScalar(encodeScalar(value)).length, 0);
     }
   });
 
   it("retains the explicit BLOB fallback for non-view byte inputs", () => {
-    expect(encodeScalar([17, 34, 51], "blob")).toEqual(["b", "ESIz"]);
-    expect(encodeScalar(Uint8Array.from([17, 34, 51]).buffer, "blob")).toEqual(["b", "ESIz"]);
+    assert.deepEqual(encodeScalar([17, 34, 51], "blob"), ["b", "ESIz"]);
+    assert.deepEqual(encodeScalar(Uint8Array.from([17, 34, 51]).buffer, "blob"), ["b", "ESIz"]);
   });
 
   if (typeof SharedArrayBuffer === "function") {
@@ -67,7 +69,7 @@ describe("SQLite scalar BLOB bytes", () => {
         const expected = Buffer.from(
           bytes.subarray(view.byteOffset, view.byteOffset + view.byteLength),
         );
-        expect(decodeScalar(encodeScalar(view)).equals(expected)).toBe(true);
+        assert.equal(decodeScalar(encodeScalar(view)).equals(expected), true);
       }
     });
   }
