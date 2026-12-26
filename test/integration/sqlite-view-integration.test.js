@@ -36,6 +36,16 @@ describe("SQLite View integration", () => {
   let files;
   let SQLiteView;
   let main;
+  let children;
+
+  // Closing a detached window removes its item before teardown. Remember
+  // its workers while the view is live, before destroy clears the client.
+  function trackWorkers(item) {
+    const client = item.component?.client;
+    for (const task of [client?.task, client?.queryTask, client?.countTask]) {
+      if (task?.childProcess) children.add(task.childProcess);
+    }
+  }
 
   it(
     "publishes cached database information and refreshes metadata with its catalog",
@@ -158,6 +168,7 @@ describe("SQLite View integration", () => {
         !component.refs.applyFilter.disabled,
       );
     }, message);
+    trackWorkers(item);
   }
 
   async function waitForQueryView(item, rowCount, message = "the SQLite query result") {
@@ -172,9 +183,11 @@ describe("SQLite View integration", () => {
         grid.columns.length === component.queryColumns.length,
       );
     }, message);
+    trackWorkers(item);
   }
 
   beforeEach(async () => {
+    children = new Set();
     globalThis.attachToDOM(lumine.views.getView(lumine.workspace));
     files = fixture();
     const pack = await lumine.packages.activatePackage("sqlite-view");
@@ -184,23 +197,52 @@ describe("SQLite View integration", () => {
 
   afterEach(async () => {
     lumine.config.unset("sqlite-view.additionalExtensions");
-    const children = [];
     for (const item of lumine.workspace.getPaneItems()) {
       if (!item.getPath?.()?.startsWith(files.directory)) continue;
-      const child = item.component?.client?.task?.childProcess;
-      if (child) children.push(child);
+      trackWorkers(item);
       item.destroy?.();
     }
     await lumine.packages.deactivatePackage("sqlite-view");
-    if (children.length) {
+    if (children.size) {
       await conditionPromise(
-        () => children.every((child) => child.exitCode != null || child.signalCode != null),
+        () => [...children].every((child) => child.exitCode != null || child.signalCode != null),
         "SQLite child processes to exit",
       );
     }
     await lumine.fileWatchClient.settlePendingTeardown();
     fs.rmSync(files.directory, { recursive: true, force: true });
   });
+
+  it(
+    "registers the menu and keymap commands on the database and its grid",
+    { timeout: 15000 },
+    async (t) => {
+      const etch = require("@lumine-code/etch");
+      const previous = etch.getScheduler();
+      t.after(() => etch.setScheduler(previous));
+      etch.setScheduler(null);
+      const item = await lumine.workspace.open(files.databasePath);
+      await waitForDataView(item);
+      assert.equal(etch.getScheduler(), lumine.views);
+      const commands = (target) =>
+        new Set(lumine.commands.findCommands({ target }).map(({ name }) => name));
+      const view = commands(item.element);
+      const grid = commands(item.component.refs.dataGrid.element);
+      const menus = require("../../menus/main.json");
+      const keymaps = require("../../keymaps/main.json");
+      const named = new Set([
+        ...menus.menu[0].submenu[0].submenu.map((item) => item.command),
+        ...menus["context-menu"][".sqlite-view-grid"].map((item) => item.command),
+        ...Object.values(keymaps).flatMap(Object.values),
+      ]);
+      for (const command of named) {
+        if (!command?.startsWith("sqlite-view:")) continue;
+        assert.equal(grid.has(command), true, command);
+        assert.equal(view.has(command), !command.startsWith("sqlite-view:grid-"), command);
+      }
+      assert.equal(grid.has("sqlite-view:toggle"), false);
+    },
+  );
 
   it(
     "limits database commands to the invoking database view",

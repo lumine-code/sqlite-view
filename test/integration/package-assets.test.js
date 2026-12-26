@@ -18,16 +18,6 @@ const PUBLIC_COMMANDS = [
   "sqlite-view:focus-grid",
 ];
 
-function filesBelow(directory) {
-  const result = [];
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    const filePath = path.join(directory, entry.name);
-    if (entry.isDirectory()) result.push(...filesBelow(filePath));
-    else result.push(filePath);
-  }
-  return result;
-}
-
 function menuCommands(items, result = []) {
   for (const item of items) {
     if (item.command) result.push(item.command);
@@ -119,7 +109,6 @@ describe("sqlite-view package assets", () => {
     assert.deepEqual(fs.readdirSync(path.join(root, "menus")), ["main.json"]);
     assert.deepEqual(fs.readdirSync(path.join(root, "styles")), ["main.css"]);
     assert.equal(fs.existsSync(path.join(root, ".github", "workflows", "ci.yml")), true);
-    assert.ok(read("lib/sqlite-view.js").includes("etch.setScheduler(lumine.views)"));
   });
 
   it("keeps the six public commands flat and in task order", () => {
@@ -176,30 +165,6 @@ describe("sqlite-view package assets", () => {
     assert.equal(grid.f6, "sqlite-view:focus-schema");
     assert.equal(grid["shift-f6"], "sqlite-view:focus-query");
     assert.ok(!Object.values(keymap).flatMap(Object.values).includes("sqlite-view:cancel-query"));
-  });
-
-  it("names only commands implemented by the package", () => {
-    const packageSource = filesBelow(path.join(root, "lib"))
-      .filter((filePath) => /\.jsx?$/.test(filePath))
-      .map((filePath) => fs.readFileSync(filePath, "utf8"))
-      .join("\n");
-    const gridSource = fs.readFileSync(require.resolve("@lumine-code/canvas-grid"), "utf8");
-    const implemented = new Set(
-      [...packageSource.matchAll(/["'](sqlite-view:[a-z0-9-]+)["']/g)].map((match) => match[1]),
-    );
-    const keymapCommands = Object.values(parse("keymaps/main.json")).flatMap(Object.values);
-    const named = new Set([
-      ...menuCommands(parse("menus/main.json").menu),
-      ...keymapCommands.filter((command) => command.startsWith("sqlite-view:")),
-    ]);
-
-    for (const command of named) {
-      if (command.startsWith("sqlite-view:grid-")) {
-        assert.ok(packageSource.includes('commandPrefix: "sqlite-view"'));
-        assert.ok(gridSource.includes(`\${prefix}:${command.slice("sqlite-view:".length)}`));
-      } else assert.equal(implemented.has(command), true);
-    }
-    assert.ok(!packageSource.includes("sqlite-view:toggle"));
   });
 
   it("inherits shared canvas visuals and publishes only host styles", () => {
