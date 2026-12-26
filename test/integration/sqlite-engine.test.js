@@ -1,4 +1,6 @@
 "use strict";
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 
 const childProcess = require("node:child_process");
 const { once } = require("node:events");
@@ -15,8 +17,8 @@ const {
   countTaskPath,
   queryTaskPath,
   runQuery,
-} = require("../lib/sqlite");
-const { encodeScalar, gridCell } = require("../lib/sqlite/values");
+} = require("../../lib/sqlite");
+const { encodeScalar, gridCell } = require("../../lib/sqlite/values");
 const LONG_ROWS =
   "WITH RECURSIVE numbers(value) AS (VALUES(1) UNION ALL SELECT value + 1 FROM numbers WHERE value < 1000000000)";
 const LONG_QUERY = `${LONG_ROWS} SELECT sum(value) FROM numbers`;
@@ -204,9 +206,8 @@ describe("SQLite engine", () => {
     }
 
     beforeEach(async () => {
-      jasmine.useRealClock();
       children = new Set();
-      const { BrowseClient } = require("../lib/browse-client");
+      const { BrowseClient } = require("../../lib/browse-client");
       client = new BrowseClient(fixture.filePath);
       track(client.task);
       await within(client.request("catalog"), "the initial catalog reply");
@@ -224,10 +225,10 @@ describe("SQLite engine", () => {
       );
     });
 
-    it("fails the interrupted browse and sends never-dispatched work to a fresh worker", async () => {
+    it("fails the interrupted browse and sends never-dispatched work to a fresh worker", async (testContext) => {
       const retired = client.task;
       const retiredCallback = retired.callback;
-      const reported = jasmine.createSpy("browse worker failed");
+      const reported = testContext.mock.fn();
       client.onDidFail(reported);
       const database = new DatabaseSync(fixture.filePath);
       database.exec("BEGIN EXCLUSIVE");
@@ -236,17 +237,20 @@ describe("SQLite engine", () => {
         const active = client.request("catalog").catch((error) => error);
         queued = client.request("describe", { name: "items" }).catch((error) => error);
         const failure = await failTask(retired);
-        expect(await within(active, "the interrupted browse rejection")).toBe(failure);
-        expect(reported).toHaveBeenCalledOnceWith(failure);
-        expect(client.task).not.toBe(retired);
+        assert.equal(await within(active, "the interrupted browse rejection"), failure);
+        assert.deepEqual(
+          reported.mock.calls.map((call) => call.arguments),
+          [[failure]],
+        );
+        assert.notEqual(client.task, retired);
         track(client.task);
         retiredCallback({ error: { code: "OLD", message: "Retired browse result" } });
       } finally {
         database.exec("ROLLBACK");
         database.close();
       }
-      expect((await within(queued, "the replacement browse reply")).name).toBe("items");
-      expect(reported).toHaveBeenCalledTimes(1);
+      assert.equal((await within(queued, "the replacement browse reply")).name, "items");
+      assert.equal(reported.mock.callCount(), 1);
     });
 
     it("reports a native query failure once and ignores its retired completion", async () => {
@@ -261,8 +265,8 @@ describe("SQLite engine", () => {
       const retiredCallback = retired.callback;
       await within(started.promise, "the native query to start");
       const failure = await failTask(retired);
-      expect(client.queryTask).toBeNull();
-      expect(errors).toEqual([failure]);
+      assert.equal(client.queryTask, null);
+      assert.deepEqual(errors, [failure]);
 
       const finished = Promise.withResolvers();
       const replacement = track(
@@ -272,9 +276,9 @@ describe("SQLite engine", () => {
         }),
       );
       retiredCallback({ error: { code: "OLD", message: "Retired query result" } });
-      expect(client.queryTask).toBe(replacement);
-      expect((await within(finished.promise, "the replacement query result")).rows).toBe(1);
-      expect(errors).toEqual([failure]);
+      assert.equal(client.queryTask, replacement);
+      assert.equal((await within(finished.promise, "the replacement query result")).rows, 1);
+      assert.deepEqual(errors, [failure]);
     });
 
     it("rejects an interrupted count and leaves its successor cancellable", async () => {
@@ -295,20 +299,20 @@ describe("SQLite engine", () => {
       );
       await within(started, "the native count to start");
       const failure = await failTask(retired);
-      expect(await within(pending, "the interrupted count rejection")).toBe(failure);
-      expect(client.countTask).toBeNull();
+      assert.equal(await within(pending, "the interrupted count rejection"), failure);
+      assert.equal(client.countTask, null);
 
       const next = client.runCount(payload).catch((error) => error);
       const replacement = track(client.countTask);
       retiredCallback({ ok: true, result: { count: "incorrect" } });
-      expect(client.countTask).toBe(replacement);
-      expect(client.cancelCount()).toBe(true);
-      expect((await within(next, "the replacement count cancellation")).code).toBe("CANCELLED");
-      expect(client.countTask).toBeNull();
+      assert.equal(client.countTask, replacement);
+      assert.equal(client.cancelCount(), true);
+      assert.equal((await within(next, "the replacement count cancellation")).code, "CANCELLED");
+      assert.equal(client.countTask, null);
 
       const completed = client.runCount({ source: { schema: "main", name: "items" } });
       track(client.countTask);
-      expect((await within(completed, "the completed count reply")).count).toBe("5");
+      assert.equal((await within(completed, "the completed count reply")).count, "5");
     });
   });
 
@@ -317,12 +321,17 @@ describe("SQLite engine", () => {
     ["browse", "dataVersion", (path) => new BrowseEngine({ path })],
     ["query", "dataVersion", (path) => runQuery({ path, sql: "SELECT 1" })],
   ]) {
-    it(`closes the native database when ${stage} fails during ${operation} startup`, () => {
-      const read = spyOn(ReadonlyDatabase.prototype, stage).and.throwError("Cannot read database");
-      expect(() => start(fixture.filePath)).toThrowError("Cannot read database");
-      const database = read.calls.first().object;
+    it(`closes the native database when ${stage} fails during ${operation} startup`, (testContext) => {
+      const read = testContext.mock.method(ReadonlyDatabase.prototype, stage, () => {
+        throw new Error("Cannot read database");
+      });
+      assert.throws(
+        () => start(fixture.filePath),
+        (error) => error instanceof Error && error.message === "Cannot read database",
+      );
+      const database = read.mock.calls.at(0).this;
       engines.push(database);
-      expect(database.db.isOpen).toBeFalse();
+      assert.equal(database.db.isOpen, false);
     });
   }
 
@@ -330,60 +339,68 @@ describe("SQLite engine", () => {
     const database = new ReadonlyDatabase(fixture.filePath);
     engines.push({ close: () => database.close() });
 
-    expect(database.user((db) => db.prepare("SELECT count(*) FROM items").get()[0])).toBe(5n);
-    expect(database.internal((db) => db.prepare("PRAGMA trusted_schema").get()[0])).toBe(0n);
-    expect(() =>
-      database.user((db) => db.prepare("INSERT INTO items(label) VALUES('x')")),
-    ).toThrow();
-    expect(() => database.user((db) => db.prepare("CREATE TEMP TABLE forbidden(value)"))).toThrow();
-    expect(() =>
-      database.user((db) => db.prepare("ATTACH DATABASE ':memory:' AS other")),
-    ).toThrow();
-    expect(() => database.user((db) => db.prepare("PRAGMA table_info(items)"))).toThrow();
+    assert.equal(
+      database.user((db) => db.prepare("SELECT count(*) FROM items").get()[0]),
+      5n,
+    );
+    assert.equal(
+      database.internal((db) => db.prepare("PRAGMA trusted_schema").get()[0]),
+      0n,
+    );
+    assert.throws(() => database.user((db) => db.prepare("INSERT INTO items(label) VALUES('x')")));
+    assert.throws(() => database.user((db) => db.prepare("CREATE TEMP TABLE forbidden(value)")));
+    assert.throws(() => database.user((db) => db.prepare("ATTACH DATABASE ':memory:' AS other")));
+    assert.throws(() => database.user((db) => db.prepare("PRAGMA table_info(items)")));
   });
 
   it("introspects tables, views, generated columns, indexes, and WITHOUT ROWID identities", () => {
     const engine = new BrowseEngine({ path: fixture.filePath });
     engines.push(engine);
     const catalog = engine.catalog();
-    expect(catalog.objects.map((object) => object.name)).toContain("items");
-    expect(catalog.objects.map((object) => object.name)).toContain("item_names");
-    expect(catalog.objects.find((object) => object.name === "items_label_index").type).toBe(
+    assert.ok(catalog.objects.map((object) => object.name).includes("items"));
+    assert.ok(catalog.objects.map((object) => object.name).includes("item_names"));
+    assert.equal(
+      catalog.objects.find((object) => object.name === "items_label_index").type,
       "index",
     );
-    expect(catalog.objects.find((object) => object.name === "items_touch").type).toBe("trigger");
-    expect(catalog.objects.find((object) => object.name === "items").sqlTruncated).toBe(false);
+    assert.equal(catalog.objects.find((object) => object.name === "items_touch").type, "trigger");
+    assert.equal(catalog.objects.find((object) => object.name === "items").sqlTruncated, false);
 
     const items = engine.describe("items");
-    expect(items.identity.mode).toBe("rowid");
-    expect(items.columns.find((column) => column.name === "generated").hidden).toBe(
+    assert.equal(items.identity.mode, "rowid");
+    assert.equal(
+      items.columns.find((column) => column.name === "generated").hidden,
       "generated-virtual",
     );
-    expect(items.indexes.map((index) => index.name)).toContain("items_label_index");
-    expect(items.indexes.find((index) => index.name === "items_partial_index").partial).toBe(true);
-    expect(
+    assert.ok(items.indexes.map((index) => index.name).includes("items_label_index"));
+    assert.equal(items.indexes.find((index) => index.name === "items_partial_index").partial, true);
+    assert.equal(
       items.indexes.find((index) => index.name === "items_expression_index").columns[0].columnId,
-    ).toBe(-2);
-    expect(engine.describe("children").foreignKeys[0]).toEqual(
-      jasmine.objectContaining({ from: "item_id", table: "items", to: "id" }),
+      -2,
     );
-    expect(engine.describe("strict_items").strict).toBe(true);
+    assert.partialDeepStrictEqual(engine.describe("children").foreignKeys[0], {
+      from: "item_id",
+      table: "items",
+      to: "id",
+    });
+    assert.equal(engine.describe("strict_items").strict, true);
     const virtual = engine.describe("search_docs");
-    expect(virtual.type).toBe("virtual");
-    expect(virtual.identity.mode).toBe("rowid");
-    expect(
+    assert.equal(virtual.type, "virtual");
+    assert.equal(virtual.identity.mode, "rowid");
+    assert.deepEqual(
       engine.page({
         revision: engine.revision,
         source: { schema: "main", name: "search_docs" },
         columnIds: [0],
         direction: "first",
       }).rows[0].cells[0],
-    ).toEqual(["t", "searchable", 0]);
+      ["t", "searchable", 0],
+    );
 
     const pairs = engine.describe("pairs");
-    expect(pairs.identity).toEqual({ mode: "primary-key", columnIds: [0, 1] });
-    expect(engine.describe("item_names").identity.mode).toBe("offset");
-    expect(engine.describe("items_touch").dataBearing).toBe(false);
+    assert.deepEqual(pairs.identity, { mode: "primary-key", columnIds: [0, 1] });
+    assert.equal(engine.describe("item_names").identity.mode, "offset");
+    assert.equal(engine.describe("items_touch").dataBearing, false);
   });
 
   it("paginates by stable key in both directions without losing duplicate values", () => {
@@ -401,13 +418,16 @@ describe("SQLite engine", () => {
     const second = engine.page({ ...base, direction: "next", cursor: first.after });
     const back = engine.page({ ...base, direction: "previous", cursor: second.before });
 
-    expect(first.pagination).toBe("keyset");
-    expect(first.rows.length).toBe(2);
-    expect(second.rows.length).toBe(2);
-    expect(back.rows.map((row) => row.cells[0])).toEqual(first.rows.map((row) => row.cells[0]));
+    assert.equal(first.pagination, "keyset");
+    assert.equal(first.rows.length, 2);
+    assert.equal(second.rows.length, 2);
+    assert.deepEqual(
+      back.rows.map((row) => row.cells[0]),
+      first.rows.map((row) => row.cells[0]),
+    );
     const ids = [...first.rows, ...second.rows].map((row) => row.cells[0][1]);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(JSON.stringify(first)).toContain("9223372036854775807");
+    assert.equal(new Set(ids).size, ids.length);
+    assert.ok(JSON.stringify(first).includes("9223372036854775807"));
 
     const last = engine.page({
       ...base,
@@ -415,9 +435,12 @@ describe("SQLite engine", () => {
       direction: "last",
       totalRows: "5",
     });
-    expect(last.rows.map((row) => row.cells[0][1])).toEqual(["4", "5"]);
-    expect(last.hasPrevious).toBe(true);
-    expect(last.hasNext).toBe(false);
+    assert.deepEqual(
+      last.rows.map((row) => row.cells[0][1]),
+      ["4", "5"],
+    );
+    assert.equal(last.hasPrevious, true);
+    assert.equal(last.hasNext, false);
 
     const viewBase = {
       revision: engine.revision,
@@ -438,8 +461,9 @@ describe("SQLite engine", () => {
       direction: "previous",
       cursor: viewSecond.before,
     });
-    expect(viewFirst.pagination).toBe("offset");
-    expect(viewBack.rows.map((row) => row.cells[0])).toEqual(
+    assert.equal(viewFirst.pagination, "offset");
+    assert.deepEqual(
+      viewBack.rows.map((row) => row.cells[0]),
       viewFirst.rows.map((row) => row.cells[0]),
     );
   });
@@ -455,10 +479,10 @@ describe("SQLite engine", () => {
     });
     const longRow = page.rows.find((row) => row.cells[0][1] === "5");
     const blobRow = page.rows.find((row) => row.cells[0][1] === "2");
-    expect(longRow.cells[1][0]).toBe("t");
-    expect(longRow.cells[1][1].length).toBe(4096);
-    expect(longRow.cells[1][2]).toBe(1);
-    expect(blobRow.cells[2]).toEqual(["b", "128", "07070707070707070707070707070707"]);
+    assert.equal(longRow.cells[1][0], "t");
+    assert.equal(longRow.cells[1][1].length, 4096);
+    assert.equal(longRow.cells[1][2], 1);
+    assert.deepEqual(blobRow.cells[2], ["b", "128", "07070707070707070707070707070707"]);
 
     const detail = engine.cell({
       revision: engine.revision,
@@ -466,9 +490,9 @@ describe("SQLite engine", () => {
       columnId: 3,
       rowKey: blobRow.rowKey,
     });
-    expect(detail.type).toBe("blob");
-    expect(detail.byteLength).toBe("128");
-    expect(Buffer.from(detail.base64, "base64").length).toBe(128);
+    assert.equal(detail.type, "blob");
+    assert.equal(detail.byteLength, "128");
+    assert.equal(Buffer.from(detail.base64, "base64").length, 128);
   });
 
   for (const View of [DataView, Uint16Array]) {
@@ -486,8 +510,11 @@ describe("SQLite engine", () => {
         filters: [{ columnId: 3, op: "eq", value: filterValue }],
         direction: "first",
       });
-      expect(page.rows.map((row) => row.cells[0][1])).toEqual(["2"]);
-      expect(page.rows[0]?.cells[1]).toEqual(["b", "128", "07070707070707070707070707070707"]);
+      assert.deepEqual(
+        page.rows.map((row) => row.cells[0][1]),
+        ["2"],
+      );
+      assert.deepEqual(page.rows[0]?.cells[1], ["b", "128", "07070707070707070707070707070707"]);
     });
   }
 
@@ -502,9 +529,15 @@ describe("SQLite engine", () => {
     };
     const first = engine.page({ ...base, direction: "first" });
     const second = engine.page({ ...base, direction: "next", cursor: first.after });
-    expect(first.pagination).toBe("keyset");
-    expect(first.rows.map((row) => row.cells[2][1])).toEqual(["first", "second"]);
-    expect(second.rows.map((row) => row.cells[2][1])).toEqual(["third", "fourth"]);
+    assert.equal(first.pagination, "keyset");
+    assert.deepEqual(
+      first.rows.map((row) => row.cells[2][1]),
+      ["first", "second"],
+    );
+    assert.deepEqual(
+      second.rows.map((row) => row.cells[2][1]),
+      ["third", "fourth"],
+    );
   });
 
   it("bounds cached query plans across changing filters", () => {
@@ -520,34 +553,40 @@ describe("SQLite engine", () => {
         rowLimit: 1,
       });
     }
-    expect(engine.planCache.size).toBeLessThanOrEqual(64);
+    assert.ok(engine.planCache.size <= 64);
   });
 
   it("quotes unusual identifiers and preserves Unicode and NUL text", () => {
     const engine = new BrowseEngine({ path: fixture.filePath });
     engines.push(engine);
     const description = engine.describe('odd " table');
-    expect(description.columns.map((column) => column.name)).toEqual(["semi;column", "żółć"]);
+    assert.deepEqual(
+      description.columns.map((column) => column.name),
+      ["semi;column", "żółć"],
+    );
     const page = engine.page({
       revision: engine.revision,
       source: { schema: "main", name: 'odd " table' },
       columnIds: [0, 1],
       direction: "first",
     });
-    expect(page.rows[0].cells).toEqual([
+    assert.deepEqual(page.rows[0].cells, [
       ["t", "value\0with NUL", 0],
       ["t", "gęślą", 0],
     ]);
   });
 
   it("normalizes special numbers and text into JSON-safe tagged values", () => {
-    expect(encodeScalar(-0, "real")).toEqual(["r", "-0"]);
-    expect(encodeScalar(Infinity, "real")).toEqual(["r", "Infinity"]);
-    expect(encodeScalar(-Infinity, "real")).toEqual(["r", "-Infinity"]);
-    expect(gridCell("zażółć\0gęślą")).toEqual(["t", "zażółć\0gęślą", 0]);
+    assert.deepEqual(encodeScalar(-0, "real"), ["r", "-0"]);
+    assert.deepEqual(encodeScalar(Infinity, "real"), ["r", "Infinity"]);
+    assert.deepEqual(encodeScalar(-Infinity, "real"), ["r", "-Infinity"]);
+    assert.deepEqual(gridCell("zażółć\0gęślą"), ["t", "zażółć\0gęślą", 0]);
     const emoji = gridCell("😀".repeat(4097));
-    expect(Array.from(emoji[1])).toHaveSize(4096);
-    expect(emoji[2]).toBe(1);
+    assert.equal(
+      ((item) => item.size ?? item.length ?? Object.keys(item).length)(Array.from(emoji[1])),
+      4096,
+    );
+    assert.equal(emoji[2], 1);
   });
 
   it("streams JSON-safe SELECT results and rejects non-read or trailing statements", () => {
@@ -560,30 +599,34 @@ describe("SQLite engine", () => {
       },
       (event) => events.push(event),
     );
-    expect(events[0].type).toBe("start");
-    expect(events.some((event) => event.type === "chunk")).toBe(true);
-    expect(done.rows).toBe(5);
-    expect(() => JSON.stringify(events)).not.toThrow();
-    expect(JSON.stringify(events)).toContain("9223372036854775807");
+    assert.equal(events[0].type, "start");
+    assert.equal(
+      events.some((event) => event.type === "chunk"),
+      true,
+    );
+    assert.equal(done.rows, 5);
+    assert.doesNotThrow(() => JSON.stringify(events));
+    assert.ok(JSON.stringify(events).includes("9223372036854775807"));
 
     const duplicateEvents = [];
     runQuery({ path: fixture.filePath, sql: "SELECT 1 AS duplicate, 2 AS duplicate" }, (event) =>
       duplicateEvents.push(event),
     );
-    expect(duplicateEvents[0].columns.map((column) => column.name)).toEqual([
-      "duplicate",
-      "duplicate",
-    ]);
-    expect(duplicateEvents.find((event) => event.type === "chunk").rows[0]).toEqual([
+    assert.deepEqual(
+      duplicateEvents[0].columns.map((column) => column.name),
+      ["duplicate", "duplicate"],
+    );
+    assert.deepEqual(duplicateEvents.find((event) => event.type === "chunk").rows[0], [
       ["i", "1"],
       ["i", "2"],
     ]);
 
-    expect(() =>
-      runQuery({ path: fixture.filePath, sql: "SELECT 1; DELETE FROM items" }),
-    ).toThrowError(/one SQL statement/i);
-    expect(() => runQuery({ path: fixture.filePath, sql: "PRAGMA table_info(items)" })).toThrow();
-    expect(() => runQuery({ path: fixture.filePath, sql: "DELETE FROM items" })).toThrow();
+    assert.throws(
+      () => runQuery({ path: fixture.filePath, sql: "SELECT 1; DELETE FROM items" }),
+      (error) => error instanceof Error && /one SQL statement/i.test(error.message),
+    );
+    assert.throws(() => runQuery({ path: fixture.filePath, sql: "PRAGMA table_info(items)" }));
+    assert.throws(() => runQuery({ path: fixture.filePath, sql: "DELETE FROM items" }));
   });
 
   it("detects a WAL commit and invalidates the previous revision", () => {
@@ -593,12 +636,15 @@ describe("SQLite engine", () => {
     engines.push(engine);
     const revision = engine.revision;
     writer.prepare("INSERT INTO items(id, label) VALUES(?, ?)").run(6, "external");
-    expect(engine.checkExternal()).toEqual({
+    assert.deepEqual(engine.checkExternal(), {
       changed: true,
       schemaChanged: false,
       revision: revision + 1,
     });
-    expect(() => engine.assertRevision(revision)).toThrowError(/changed/i);
+    assert.throws(
+      () => engine.assertRevision(revision),
+      (error) => error instanceof Error && /changed/i.test(error.message),
+    );
     writer.close();
   });
 
@@ -611,16 +657,16 @@ describe("SQLite engine", () => {
         if (message.event === "sqlite-view:query-event") events.push(message.args[0]);
       },
     );
-    expect(result.ok).toBe(true);
-    expect(events.map((event) => event.type)).toContain("start");
-    expect(events.map((event) => event.type)).toContain("chunk");
-    expect(events.at(-1).type).toBe("done");
-    expect(() => JSON.stringify(events)).not.toThrow();
+    assert.equal(result.ok, true);
+    assert.ok(events.map((event) => event.type).includes("start"));
+    assert.ok(events.map((event) => event.type).includes("chunk"));
+    assert.equal(events.at(-1).type, "done");
+    assert.doesNotThrow(() => JSON.stringify(events));
   });
 
   it("hard-cancels SQLite while it is executing native synchronous work", async () => {
     const elapsed = await cancelLongQuery(fixture.filePath);
-    expect(elapsed).toBeLessThan(3000);
+    assert.ok(elapsed < 3000);
   });
 
   it("runs exact counts in an isolated child process", async () => {
@@ -641,9 +687,9 @@ describe("SQLite engine", () => {
         if (message.event === "sqlite-view:query-event") events.push(message.args[0]);
       },
     );
-    expect(result.ok).toBe(true);
-    expect(result.result.count).toBe("2");
-    expect(events.at(-1).operation).toBe("count");
+    assert.equal(result.ok, true);
+    assert.equal(result.result.count, "2");
+    assert.equal(events.at(-1).operation, "count");
   });
 
   it("serves persistent browse requests over the Task message contract", async () => {
@@ -672,14 +718,14 @@ describe("SQLite engine", () => {
         }
       },
     );
-    expect(result.ok).toBe(true);
-    expect(replies[0].event).toBe("ready");
-    expect(replies.find((reply) => reply.id === 1).result.identity.mode).toBe("rowid");
-    expect(replies.find((reply) => reply.id === 2).result.closed).toBe(true);
+    assert.equal(result.ok, true);
+    assert.equal(replies[0].event, "ready");
+    assert.equal(replies.find((reply) => reply.id === 1).result.identity.mode, "rowid");
+    assert.equal(replies.find((reply) => reply.id === 2).result.closed, true);
   });
 
   it("runs the persistent protocol through Lumine Task", async () => {
     const result = await runLumineBrowseTask(fixture.filePath);
-    expect(result).toEqual({ ok: true, result: { closed: true } });
+    assert.deepEqual(result, { ok: true, result: { closed: true } });
   });
 });

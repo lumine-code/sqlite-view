@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -6,12 +8,11 @@ const { DatabaseSync } = require("node:sqlite");
 describe("SQLite backward page column alignment", () => {
   let directory, temporaryRoot, item, component, child;
 
-  beforeEach(async () => {
-    jasmine.useRealClock();
-    jasmine.attachToDOM(lumine.workspace.getElement());
+  beforeEach(async (t) => {
+    globalThis.attachToDOM(lumine.workspace.getElement());
     for (const method of ["openPath", "openExternal", "openApplication", "showItemInFolder"])
-      spyOn(lumine.shell, method).and.returnValue(Promise.resolve());
-    spyOn(lumine.application, "openWindow").and.returnValue(Promise.resolve());
+      t.mock.method(lumine.shell, method, async () => {});
+    t.mock.method(lumine.application, "openWindow", async () => {});
     temporaryRoot = fs.realpathSync.native(os.tmpdir());
     directory = fs.realpathSync.native(
       fs.mkdtempSync(path.join(temporaryRoot, "sqlite-tile-alignment-")),
@@ -68,7 +69,7 @@ describe("SQLite backward page column alignment", () => {
     await component.selectObject("wide");
     await component.countRows({ goToEnd: true });
     const page = component.currentPage;
-    expect(page.rows.at(-1).cells[0][1]).toBe("40");
+    assert.equal(page.rows.at(-1).cells[0][1], "40");
     const result = await component.client.request("page", {
       source: { schema: "main", name: "wide" },
       columnIds: Array.from({ length: 32 }, (_, index) => index + 32),
@@ -76,15 +77,16 @@ describe("SQLite backward page column alignment", () => {
       totalRows: "40",
       rowLimit: 256,
     });
-    expect(result.limitedByBytes).toBe(true);
-    expect(result.rows.length).toBeLessThan(page.rows.length);
+    assert.equal(result.limitedByBytes, true);
+    assert.ok(result.rows.length < page.rows.length);
     component.applyPageTile(page, result, 1);
-    expect(page.rows.map((row) => row.cells[0][1])).toEqual(
+    assert.deepEqual(
+      page.rows.map((row) => row.cells[0][1]),
       result.rows.map((row) => row.rowKey.values[0][1]),
     );
-    expect(page.rows.at(-1).cells[0][1]).toBe("40");
-    expect(page.before.offset).toBe(result.before.offset);
-    expect(page.after.offset).toBe("40");
+    assert.equal(page.rows.at(-1).cells[0][1], "40");
+    assert.equal(page.before.offset, result.before.offset);
+    assert.equal(page.after.offset, "40");
   });
 
   it("keeps the narrower loaded window when a smaller column tile returns more leading rows", async () => {
@@ -93,7 +95,7 @@ describe("SQLite backward page column alignment", () => {
     const page = component.currentPage;
     const expectedIds = page.rows.map((row) => row.cells[0][1]);
     const before = page.before.offset;
-    expect(expectedIds.at(-1)).toBe("40");
+    assert.equal(expectedIds.at(-1), "40");
     const result = await component.client.request("page", {
       source: { schema: "main", name: "inverse" },
       columnIds: Array.from({ length: 32 }, (_, index) => index + 32),
@@ -101,11 +103,17 @@ describe("SQLite backward page column alignment", () => {
       totalRows: "40",
       rowLimit: 256,
     });
-    expect(result.rows.length).toBeGreaterThan(page.rows.length);
+    assert.ok(result.rows.length > page.rows.length);
     component.applyPageTile(page, result, 1);
-    expect(page.rows.map((row) => row.cells[0][1])).toEqual(expectedIds);
-    expect(page.rows.map((row) => row.rowKey.values[0][1])).toEqual(expectedIds);
-    expect(page.before.offset).toBe(before);
-    expect(page.after.offset).toBe("40");
+    assert.deepEqual(
+      page.rows.map((row) => row.cells[0][1]),
+      expectedIds,
+    );
+    assert.deepEqual(
+      page.rows.map((row) => row.rowKey.values[0][1]),
+      expectedIds,
+    );
+    assert.equal(page.before.offset, before);
+    assert.equal(page.after.offset, "40");
   });
 });

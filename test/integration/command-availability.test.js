@@ -1,21 +1,23 @@
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
 describe("SQLite cancellation availability", () => {
-  it("reads only the existing component and follows query/count activity", async () => {
+  it("reads only the existing component and follows query/count activity", async (t) => {
     const main = (await lumine.packages.activatePackage("sqlite-view")).mainModule;
-    const SQLiteView = require("../lib/sqlite-view");
+    const SQLiteView = require("../../lib/sqlite-view");
     const view = Object.create(SQLiteView.prototype);
     const root = document.createElement("div");
     root.className = "sqlite-view";
     root.sqliteViewModel = view;
     const available = () => lumine.commands.canDispatch(root, "sqlite-view:cancel-query");
-    view.ensureComponent = jasmine.createSpy("construct component");
-    expect(available()).toBe(false);
+    view.ensureComponent = t.mock.fn();
+    assert.equal(available(), false);
     view.component = { queryRunning: true };
-    expect(available()).toBe(true);
+    assert.equal(available(), true);
     view.component = { counting: true };
-    expect(available()).toBe(true);
+    assert.equal(available(), true);
     view.component = { counting: false, queryRunning: false };
-    expect(available()).toBe(false);
-    expect(view.ensureComponent).not.toHaveBeenCalled();
+    assert.equal(available(), false);
+    assert.equal(view.ensureComponent.mock.callCount(), 0);
     main.deactivate();
   });
 });

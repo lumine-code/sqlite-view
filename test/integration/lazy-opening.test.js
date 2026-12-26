@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -7,7 +9,7 @@ describe("SQLite View native opening", () => {
   let pack, main, directory, file, views;
 
   beforeEach(async () => {
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     if (lumine.packages.isPackageLoaded("sqlite-view"))
       await lumine.packages.unloadPackage("sqlite-view");
     pack = await lumine.packages.activatePackage("sqlite-view");
@@ -35,85 +37,87 @@ describe("SQLite View native opening", () => {
     });
   });
 
-  async function holdImport() {
+  async function holdImport(t) {
     const module = await main.importViewRuntime();
-    let release;
-    spyOn(main, "importViewRuntime").and.returnValue(
-      new Promise((resolve) => (release = () => resolve(module))),
-    );
-    return release;
+    const { promise, resolve } = Promise.withResolvers();
+    t.mock.method(main, "importViewRuntime", () => promise);
+    return () => resolve(module);
   }
 
-  it("keeps synchronous deserialization and leaves ordinary files to their existing opener", async () => {
-    spyOn(main, "importViewRuntime").and.callThrough();
+  it("keeps synchronous deserialization and leaves ordinary files to their existing opener", async (t) => {
+    t.mock.method(main, "importViewRuntime");
     const restored = main.deserialize({ path: file });
     views.push(restored);
-    expect(restored.then).toBeUndefined();
+    assert.equal(restored.then, undefined);
     const text = path.join(directory, "ordinary.txt");
     fs.writeFileSync(text, "ordinary text");
     const editor = await lumine.workspace.open(text);
-    expect(editor.getText()).toBe("ordinary text");
-    expect(main.importViewRuntime).not.toHaveBeenCalled();
+    assert.equal(editor.getText(), "ordinary text");
+    assert.equal(main.importViewRuntime.mock.callCount(), 0);
     editor.destroy();
   });
 
-  it("shares native renderer loading and returns the current-generation pane item", async () => {
-    spyOn(main, "importViewRuntime").and.callThrough();
+  it("shares native renderer loading and returns the current-generation pane item", async (t) => {
+    t.mock.method(main, "importViewRuntime");
     await Promise.all([main.loadViewRuntime(), main.loadViewRuntime()]);
-    expect(main.importViewRuntime).toHaveBeenCalledTimes(1);
+    assert.equal(main.importViewRuntime.mock.callCount(), 1);
     const view = await lumine.workspace.open(file);
     views.push(view);
     const View = require(path.join(pack.path, "lib/sqlite-view.js"));
-    expect(view instanceof View).toBe(true);
+    assert.equal(view instanceof View, true);
   });
 
-  it("does not create an item after an opener is aborted while importing", async () => {
-    const release = await holdImport();
+  it("does not create an item after an opener is aborted while importing", async (t) => {
+    const release = await holdImport(t);
     const controller = new AbortController();
     const pending = main.openDatabaseView(file, { signal: controller.signal });
     controller.abort();
     release();
-    expect(await pending).toBeUndefined();
+    assert.equal(await pending, undefined);
   });
 
-  it("does not publish a pane item from an unloaded package generation", async () => {
-    const release = await holdImport();
+  it("does not publish a pane item from an unloaded package generation", async (t) => {
+    const release = await holdImport(t);
     const pending = main.openDatabaseView(file);
     await lumine.packages.unloadPackage("sqlite-view");
     pack = await lumine.packages.activatePackage("sqlite-view");
     main = pack.mainModule;
     release();
-    expect(await pending).toBeUndefined();
+    assert.equal(await pending, undefined);
     const view = await main.openDatabaseView(file);
     views.push(view);
     const View = require(path.join(pack.path, "lib/sqlite-view.js"));
-    expect(view instanceof View).toBe(true);
+    assert.equal(view instanceof View, true);
   });
 
-  it("retries a failed renderer import on the next database open", async () => {
-    spyOn(main, "importViewRuntime").and.rejectWith(new Error("Held database import failed"));
-    await expectAsync(main.openDatabaseView(file)).toBeRejectedWithError(
-      "Held database import failed",
+  it("retries a failed renderer import on the next database open", async (t) => {
+    const originalImportViewRuntime = main.importViewRuntime;
+    t.mock.method(main, "importViewRuntime", async () => {
+      throw new Error("Held database import failed");
+    });
+    await assert.rejects(
+      main.openDatabaseView(file),
+      (error) => error instanceof Error && error.message === "Held database import failed",
     );
-    main.importViewRuntime.and.callThrough();
+    main.importViewRuntime.mock.mockImplementation(originalImportViewRuntime);
     views.push(await main.openDatabaseView(file));
-    expect(main.importViewRuntime).toHaveBeenCalledTimes(2);
+    assert.equal(main.importViewRuntime.mock.callCount(), 2);
   });
 
-  it("does not create a view for a file replaced while its renderer loads", async () => {
-    const release = await holdImport();
+  it("does not create a view for a file replaced while its renderer loads", async (t) => {
+    const release = await holdImport(t);
     const pending = main.openDatabaseView(file);
     fs.writeFileSync(file, "replaced with ordinary text");
     release();
-    expect(await pending).toBeUndefined();
+    assert.equal(await pending, undefined);
   });
 
-  it("does not create into a presentation window closed while importing", async () => {
+  it("does not create into a presentation window closed while importing", async (t) => {
     const window = await lumine.workspace.openEditorWindow({ show: false });
-    const release = await holdImport();
+    const release = await holdImport(t);
     const pending = main.openDatabaseView(file, { window });
     await lumine.workspace.discardEditorWindows();
     release();
-    expect(await pending).toBeUndefined();
+    assert.equal(await pending, undefined);
   });
 });

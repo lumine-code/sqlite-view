@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -13,8 +15,7 @@ describe("SQLite browse publication ownership", () => {
     await component.patch();
   }
   beforeEach(async () => {
-    jasmine.useRealClock();
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     children = [];
     directory = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "sqlite-owner-")));
     file = path.join(directory, "owned.sqlite");
@@ -51,10 +52,10 @@ describe("SQLite browse publication ownership", () => {
       .click();
     return ready("b");
   }
-  function delayCell() {
+  function delayCell(t) {
     let finish;
     const request = component.client.request.bind(component.client);
-    spyOn(component.client, "request").and.callFake((op, ...args) => {
+    t.mock.method(component.client, "request", (op, ...args) => {
       const result = request(op, ...args);
       return op === "cell"
         ? result.then((value) => new Promise((resolve) => (finish = () => resolve(value))))
@@ -71,12 +72,12 @@ describe("SQLite browse publication ownership", () => {
     grid.moveActiveSelectionTo(0, column);
     return lumine.commands.dispatch(grid.element, "core:confirm");
   }
-  function delayCatalogPaint() {
+  function delayCatalogPaint(t) {
     const previous = component.catalog;
     const patch = component.patch.bind(component);
     let held = false,
       finish;
-    spyOn(component, "patch").and.callFake(() => {
+    t.mock.method(component, "patch", () => {
       const hold = !held && component.catalog !== previous;
       if (hold) held = true;
       const painted = patch();
@@ -89,66 +90,67 @@ describe("SQLite browse publication ownership", () => {
     };
   }
 
-  it("does not publish an old actual count into the newly selected table", async () => {
+  it("does not publish an old actual count into the newly selected table", async (t) => {
     let finish;
     const runCount = component.client.runCount.bind(component.client);
-    spyOn(component.client, "runCount").and.callFake((payload) => {
+    t.mock.method(component.client, "runCount", (payload) => {
       const result = runCount(payload);
       children.push(component.client.countTask.childProcess);
       return result.then((value) => new Promise((resolve) => (finish = () => resolve(value))));
     });
-    const count = spyOn(component, "countRows").and.callThrough();
+    const count = t.mock.method(component, "countRows");
     [...component.element.querySelectorAll("button")]
       .find((button) => button.textContent === "Count")
       .click();
     await conditionPromise(() => finish, "actual SQLite count result");
     await selectB();
     finish();
-    await count.calls.mostRecent().returnValue;
-    expect(component.selectedName).toBe("b");
-    expect(component.totalRows).toBeNull();
-    expect(component.element.querySelector(".sqlite-view-row-count")).toBeNull();
-    expect(component.refs.dataGrid.element.getAttribute("aria-rowcount")).not.toBe("2");
+    await count.mock.calls.at(-1).result;
+    assert.equal(component.selectedName, "b");
+    assert.equal(component.totalRows, null);
+    assert.equal(component.element.querySelector(".sqlite-view-row-count"), null);
+    assert.notEqual(component.refs.dataGrid.element.getAttribute("aria-rowcount"), "2");
   });
 
-  it("does not reveal an old actual cell detail under a different table", async () => {
-    const delayed = delayCell();
-    const show = spyOn(component, "showCell").and.callThrough();
+  it("does not reveal an old actual cell detail under a different table", async (t) => {
+    const delayed = delayCell(t);
+    const show = t.mock.method(component, "showCell");
     await confirm();
     await conditionPromise(() => delayed.finish, "actual SQLite cell result");
     await selectB();
     delayed.finish();
-    await show.calls.mostRecent().returnValue;
-    expect(component.selectedName).toBe("b");
-    expect(component.cellDetail).toBeNull();
-    expect(component.element.querySelector(".sqlite-view-cell-detail")).toBeNull();
+    await show.mock.calls.at(-1).result;
+    assert.equal(component.selectedName, "b");
+    assert.equal(component.cellDetail, null);
+    assert.equal(component.element.querySelector(".sqlite-view-cell-detail"), null);
   });
 
-  it("keeps a user-closed detail closed when another actual cell result arrives", async () => {
+  it("keeps a user-closed detail closed when another actual cell result arrives", async (t) => {
     await confirm();
     await conditionPromise(() => component.cellDetail, "initial actual cell detail");
     await component.patch();
-    const delayed = delayCell();
-    const show = spyOn(component, "showCell").and.callThrough();
+    const delayed = delayCell(t);
+    const show = t.mock.method(component, "showCell");
     await confirm(0);
     await conditionPromise(() => delayed.finish, "second actual cell result");
     component.element.querySelector(".sqlite-view-cell-detail-close").click();
     await component.patch();
     delayed.finish();
-    await show.calls.mostRecent().returnValue;
-    expect(component.cellDetail).toBeNull();
-    expect(component.element.querySelector(".sqlite-view-cell-detail")).toBeNull();
+    await show.mock.calls.at(-1).result;
+    assert.equal(component.cellDetail, null);
+    assert.equal(component.element.querySelector(".sqlite-view-cell-detail"), null);
   });
 
   it("keeps current count and cell detail publication working", async () => {
     await component.countRows();
-    expect(component.totalRows).toBe("2");
-    expect(component.element.querySelector(".sqlite-view-row-count").textContent.trim()).toBe(
+    assert.equal(component.totalRows, "2");
+    assert.equal(
+      component.element.querySelector(".sqlite-view-row-count").textContent.trim(),
       "2 rows",
     );
     await confirm();
     await conditionPromise(() => component.cellDetail, "current actual cell detail");
-    expect(component.cellDetail.value).toBe("A-one");
+    assert.equal(component.cellDetail.value, "A-one");
   });
 
   it("confirms the focused schema object through actual Core keyboard commands", async () => {
@@ -159,15 +161,15 @@ describe("SQLite browse publication ownership", () => {
     await lumine.commands.dispatch(b, "core:confirm");
     // Await the command-owned async selection when it was actually invoked.
     if (component.selectedName === "b") await ready("b");
-    expect(component.selectedName).toBe("b");
-    expect(b.getAttribute("data-object")).toBe("b");
-    expect(b.getAttribute("aria-selected")).toBe("true");
+    assert.equal(component.selectedName, "b");
+    assert.equal(b.getAttribute("data-object"), "b");
+    assert.equal(b.getAttribute("aria-selected"), "true");
   });
 
-  it("keeps a stopped count unpublished even when its actual worker result is ready", async () => {
+  it("keeps a stopped count unpublished even when its actual worker result is ready", async (t) => {
     let finish;
     const runCount = component.client.runCount.bind(component.client);
-    spyOn(component.client, "runCount").and.callFake((payload) => {
+    t.mock.method(component.client, "runCount", (payload) => {
       const result = runCount(payload);
       children.push(component.client.countTask.childProcess);
       return result.then((value) => new Promise((resolve) => (finish = () => resolve(value))));
@@ -180,38 +182,38 @@ describe("SQLite browse publication ownership", () => {
       .click();
     finish();
     await count;
-    expect(component.totalRows).toBeNull();
-    expect(component.counting).toBe(false);
+    assert.equal(component.totalRows, null);
+    assert.equal(component.counting, false);
   });
 
   it("publishes the schema splitter accessible value and orientation in the DOM", () => {
     const splitter = component.refs.sidebarResizer;
-    expect(splitter.getAttribute("role")).toBe("separator");
-    expect(splitter.getAttribute("aria-orientation")).toBe("vertical");
-    expect(splitter.getAttribute("aria-valuemin")).toBe("180");
-    expect(splitter.getAttribute("aria-valuemax")).toBe("600");
-    expect(splitter.getAttribute("aria-valuenow")).toBe(String(component.sidebarWidth));
+    assert.equal(splitter.getAttribute("role"), "separator");
+    assert.equal(splitter.getAttribute("aria-orientation"), "vertical");
+    assert.equal(splitter.getAttribute("aria-valuemin"), "180");
+    assert.equal(splitter.getAttribute("aria-valuemax"), "600");
+    assert.equal(splitter.getAttribute("aria-valuenow"), String(component.sidebarWidth));
   });
 
-  it("does not let a post-catalog repaint replace a newer selected table", async () => {
-    const delayed = delayCatalogPaint();
+  it("does not let a post-catalog repaint replace a newer selected table", async (t) => {
+    const delayed = delayCatalogPaint(t);
     const loading = component.loadCatalog();
     await conditionPromise(() => delayed.finish, "actual post-catalog repaint");
     await selectB();
     delayed.finish();
     await loading;
-    expect(component.selectedName).toBe("b");
-    expect(component.description.name).toBe("b");
+    assert.equal(component.selectedName, "b");
+    assert.equal(component.description.name, "b");
   });
 
-  it("does not revive a destroyed view after its post-catalog repaint", async () => {
-    const delayed = delayCatalogPaint();
+  it("does not revive a destroyed view after its post-catalog repaint", async (t) => {
+    const delayed = delayCatalogPaint(t);
     const loading = component.loadCatalog();
     await conditionPromise(() => delayed.finish, "actual post-catalog repaint before close");
     item.destroy();
     delayed.finish();
     await loading;
-    expect(component.destroyed).toBe(true);
-    expect(component.loading).toBe(false);
+    assert.equal(component.destroyed, true);
+    assert.equal(component.loading, false);
   });
 });

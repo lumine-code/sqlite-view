@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -6,7 +8,7 @@ describe("SQLite file state", () => {
   let directory, filePath, view;
 
   beforeEach(() => {
-    const SQLiteView = require("../lib/sqlite-view");
+    const SQLiteView = require("../../lib/sqlite-view");
     directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sqlite-state-spec-")));
     filePath = path.join(directory, "database.sqlite");
     fs.writeFileSync(filePath, "SQLite format 3\0");
@@ -20,17 +22,22 @@ describe("SQLite file state", () => {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  it("keeps the previous watcher and URI if the new observation cannot start", () => {
+  it("keeps the previous watcher and URI if the new observation cannot start", (t) => {
     const original = view.file;
-    const changed = jasmine.createSpy("path changed");
+    const changed = t.mock.fn();
     view.onDidChangePath(changed);
-    spyOn(lumine.fileWatchClient, "watchFile").and.throwError("watch unavailable");
-    expect(() => view.setPath(filePath + ".moved")).toThrowError("watch unavailable");
-    expect(view.getPath()).toBe(filePath);
-    expect(view.getURI()).toBe(filePath);
-    expect(view.file).toBe(original);
-    expect(view.fileSubscriptions.disposed).toBe(false);
-    expect(changed).not.toHaveBeenCalled();
+    t.mock.method(lumine.fileWatchClient, "watchFile", () => {
+      throw new Error("watch unavailable");
+    });
+    assert.throws(
+      () => view.setPath(filePath + ".moved"),
+      (error) => error instanceof Error && error.message === "watch unavailable",
+    );
+    assert.equal(view.getPath(), filePath);
+    assert.equal(view.getURI(), filePath);
+    assert.equal(view.file, original);
+    assert.equal(view.fileSubscriptions.disposed, false);
+    assert.equal(changed.mock.callCount(), 0);
   });
 
   it("retires its watcher even when closed by a path listener during a move", async () => {
@@ -39,26 +46,26 @@ describe("SQLite file state", () => {
     view.onDidChangePath(() => view.destroy());
     view.setPath(target);
     const replacement = view.file;
-    expect(replacement).not.toBe(original);
+    assert.notEqual(replacement, original);
     view.setPath(filePath);
-    expect(view.file).toBe(replacement);
-    expect(view.getURI()).toBe(target);
-    expect(view.fileSubscriptions.disposed).toBe(true);
+    assert.equal(view.file, replacement);
+    assert.equal(view.getURI(), target);
+    assert.equal(view.fileSubscriptions.disposed, true);
     await Promise.all([original.closed, replacement.closed]);
   });
 
   it("reports removed and returns to unmodified when the file is available", () => {
     const states = [];
     view.onDidChangeFileState((state) => states.push(state));
-    expect(view.getFileState()).toBe("unmodified");
+    assert.equal(view.getFileState(), "unmodified");
 
     fs.unlinkSync(filePath);
     view.reconcileFile();
-    expect(view.getFileState()).toBe("removed");
+    assert.equal(view.getFileState(), "removed");
 
     fs.writeFileSync(filePath, "SQLite format 3\0");
     view.reconcileFile();
-    expect(view.getFileState()).toBe("unmodified");
-    expect(states).toEqual(["removed", "unmodified"]);
+    assert.equal(view.getFileState(), "unmodified");
+    assert.deepEqual(states, ["removed", "unmodified"]);
   });
 });

@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -24,15 +26,15 @@ describe("sqlite-view startup restoration", () => {
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
-  it("destroys a restored pane and its watcher when startup stops before activation", async () => {
+  it("destroys a restored pane and its watcher when startup stops before activation", async (t) => {
     const copy = view.copy();
-    const scan = spyOn(lumine.workspace, "getPaneItems").and.callThrough();
+    const scan = t.mock.method(lumine.workspace, "getPaneItems");
     await pack.deactivate();
-    expect(view.destroyed).toBe(true);
-    expect(view.fileSubscriptions.disposed).toBe(true);
-    expect(view.subscriptions.disposed).toBe(true);
-    expect(copy.destroyed).toBe(true);
-    expect(copy.fileSubscriptions.disposed).toBe(true);
-    expect(scan).not.toHaveBeenCalled();
+    assert.equal(view.destroyed, true);
+    assert.equal(view.fileSubscriptions.disposed, true);
+    assert.equal(view.subscriptions.disposed, true);
+    assert.equal(copy.destroyed, true);
+    assert.equal(copy.fileSubscriptions.disposed, true);
+    assert.equal(scan.mock.callCount(), 0);
   });
 });

@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -5,12 +7,11 @@ const { DatabaseSync } = require("node:sqlite");
 
 describe("SQLite object column context", () => {
   let directory, temporary, item, component, children;
-  beforeEach(async () => {
-    jasmine.useRealClock();
+  beforeEach(async (t) => {
     for (const method of ["openExternal", "openPath", "showItemInFolder", "openApplication"])
-      spyOn(lumine.shell, method).and.resolveTo();
-    spyOn(lumine.application, "openWindow").and.resolveTo();
-    spyOn(lumine.clipboard, "write");
+      t.mock.method(lumine.shell, method, async () => {});
+    t.mock.method(lumine.application, "openWindow", async () => {});
+    t.mock.method(lumine.clipboard, "write", () => {});
     temporary = fs.realpathSync.native(os.tmpdir());
     directory = fs.realpathSync.native(
       fs.mkdtempSync(path.join(temporary, "sqlite-context-owned-")),
@@ -30,7 +31,7 @@ describe("SQLite object column context", () => {
     const workspace = lumine.workspace.getElement();
     workspace.style.width = "1000px";
     workspace.style.height = "600px";
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     await lumine.packages.activatePackage("sqlite-view");
     item = await lumine.workspace.open(file);
     component = item.component;
@@ -38,7 +39,7 @@ describe("SQLite object column context", () => {
     await conditionPromise(
       () => component.selectedName === "alpha" && component.currentPage && !component.loading,
     );
-    spyOn(component, "selectObject").and.callThrough();
+    t.mock.method(component, "selectObject");
   });
   afterEach(async () => {
     const child = component?.client?.task?.childProcess;
@@ -59,7 +60,7 @@ describe("SQLite object column context", () => {
   });
   async function select(name) {
     component.element.querySelector('[data-object="' + name + '"]').click();
-    await component.selectObject.calls.mostRecent().returnValue;
+    await component.selectObject.mock.calls.at(-1).result;
   }
   const ids = () => component.currentPage?.rows.map((row) => row.cells[0]?.[1]);
   async function sort() {
@@ -67,14 +68,14 @@ describe("SQLite object column context", () => {
     await conditionPromise(() => component.sortColumnId === 1);
     component.refs.sortDirection.setValue("asc", { emit: true });
     await conditionPromise(() => !component.loading && component.sort?.direction === "asc");
-    expect(ids()).toEqual(["2", "1"]);
+    assert.deepEqual(ids(), ["2", "1"]);
   }
   it("starts the new object without a sort column from the previous schema", async () => {
     await sort();
     await select("beta");
-    expect(component.error).toBeNull();
-    expect(ids()).toEqual(["3", "4"]);
-    expect(component.sort).toBeNull();
+    assert.equal(component.error, null);
+    assert.deepEqual(ids(), ["3", "4"]);
+    assert.equal(component.sort, null);
   });
   it("starts the new object without filters from the previous schema", async () => {
     component.refs.filterColumn.setValue(1, { emit: true });
@@ -86,11 +87,11 @@ describe("SQLite object column context", () => {
     component.refs.filterValue.dispatchEvent(new Event("input", { bubbles: true }));
     component.refs.applyFilter.click();
     await conditionPromise(() => !component.loading && component.filters.length === 1);
-    expect(ids()).toEqual(["1"]);
+    assert.deepEqual(ids(), ["1"]);
     await select("beta");
-    expect(component.error).toBeNull();
-    expect(ids()).toEqual(["3", "4"]);
-    expect(component.filters).toEqual([]);
+    assert.equal(component.error, null);
+    assert.deepEqual(ids(), ["3", "4"]);
+    assert.deepEqual(component.filters, []);
   });
   it("starts a narrow object's first page after actually scrolling a wide grid", async () => {
     await select("wide");
@@ -98,15 +99,15 @@ describe("SQLite object column context", () => {
     component.refs.dataGrid.moveActiveSelectionTo(0, 65);
     await conditionPromise(() => component.visibleColumns?.start >= 32);
     await select("beta");
-    expect(component.loading).toBe(false);
-    expect(component.error).toBeNull();
-    expect(ids()).toEqual(["3", "4"]);
+    assert.equal(component.loading, false);
+    assert.equal(component.error, null);
+    assert.deepEqual(ids(), ["3", "4"]);
   });
   it("retains the applied sort when refreshing the same object", async () => {
     await sort();
     await component.refresh();
-    expect(component.error).toBeNull();
-    expect(component.sort).toEqual({ columnId: 1, direction: "asc" });
-    expect(ids()).toEqual(["2", "1"]);
+    assert.equal(component.error, null);
+    assert.deepEqual(component.sort, { columnId: 1, direction: "asc" });
+    assert.deepEqual(ids(), ["2", "1"]);
   });
 });

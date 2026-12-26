@@ -1,9 +1,11 @@
+const { describe, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const {
   DEFAULT_PAGE_SIZE,
   SQLiteCanvasGrid,
   gridOptions,
   sqliteColumns,
-} = require("../lib/canvas-grid-adapter");
+} = require("../../lib/canvas-grid-adapter");
 
 function props(overrides = {}) {
   return {
@@ -35,17 +37,20 @@ describe("SQLite CanvasGrid adapter", () => {
     grid = null;
   });
 
-  it("reveals its actual scrollport for a clamped navigation target without relying on scroll", () => {
-    const reveal = spyOn(lumine.scrollbars, "reveal");
+  it("reveals its actual scrollport for a clamped navigation target without relying on scroll", (testContext) => {
+    const reveal = testContext.mock.method(lumine.scrollbars, "reveal", () => {});
     grid = new SQLiteCanvasGrid(props({ bounded: true, baseRow: 0, totalRows: 2 }));
     grid.moveActiveSelectionTo(0, 0);
-    reveal.calls.reset();
+    reveal.mock.resetCalls();
     grid.moveActiveSelection(-1, 0);
-    expect(reveal).toHaveBeenCalledOnceWith(grid.scrollElement);
+    assert.deepEqual(
+      reveal.mock.calls.map((call) => call.arguments),
+      [[grid.scrollElement]],
+    );
     grid.destroy();
-    reveal.calls.reset();
+    reveal.mock.resetCalls();
     grid.navigate(1, 0);
-    expect(reveal).not.toHaveBeenCalled();
+    assert.equal(reveal.mock.callCount(), 0);
   });
 
   it("extends the absolute row sizer and reveals the last row above an overlay rail", async () => {
@@ -75,22 +80,23 @@ describe("SQLite CanvasGrid adapter", () => {
         throw new Error("The actual horizontal overlay did not publish its end inset");
       })();
       const inset = grid.scrollEndInset;
-      expect(inset).toBeGreaterThan(0);
-      expect(grid.bodyViewportHeight()).toBe(grid.scrollElement.clientHeight);
-      expect(parseFloat(grid.sizer.style.height)).toBe(
+      assert.ok(inset > 0);
+      assert.equal(grid.bodyViewportHeight(), grid.scrollElement.clientHeight);
+      assert.equal(
+        parseFloat(grid.sizer.style.height),
         grid.physicalHeight - grid.headerHeight + inset,
       );
       grid.scrollRowIntoView(99);
-      expect(
+      assert.ok(
         Math.abs(
           grid.scrollElement.scrollTop -
             (grid.scrollElement.scrollHeight - grid.scrollElement.clientHeight),
-        ),
-      ).toBeLessThan(1);
-      expect(Math.abs(grid.physicalMaxScroll() - grid.scrollElement.scrollTop)).toBeLessThan(1);
+        ) < 1,
+      );
+      assert.ok(Math.abs(grid.physicalMaxScroll() - grid.scrollElement.scrollTop) < 1);
       const row = grid.getCellRect(99, 0);
       const viewport = grid.getViewportRect();
-      expect(row.bottom).toBeLessThanOrEqual(viewport.bottom - inset + 1);
+      assert.ok(row.bottom <= viewport.bottom - inset + 1);
 
       grid.setColumnWidth(0, 80);
       await (async () => {
@@ -100,7 +106,7 @@ describe("SQLite CanvasGrid adapter", () => {
         }
         throw new Error("The horizontal rail tail was not removed");
       })();
-      expect(parseFloat(grid.sizer.style.height)).toBe(grid.physicalHeight - grid.headerHeight);
+      assert.equal(parseFloat(grid.sizer.style.height), grid.physicalHeight - grid.headerHeight);
     } finally {
       scrollbar.dispose();
       grid.element.remove();
@@ -110,10 +116,10 @@ describe("SQLite CanvasGrid adapter", () => {
   it("maps bounded result sets to the offset data source", async () => {
     const options = gridOptions(props({ bounded: true, baseRow: 0, totalRows: 2 }));
 
-    expect(options.pageSize).toBe(DEFAULT_PAGE_SIZE);
-    expect(options.rowCount).toBe(2);
-    expect(options.windowRows).toBeUndefined();
-    expect(await options.fetchRows({ offset: 1, limit: 1 })).toEqual([["b", 2]]);
+    assert.equal(options.pageSize, DEFAULT_PAGE_SIZE);
+    assert.equal(options.rowCount, 2);
+    assert.equal(options.windowRows, undefined);
+    assert.deepEqual(await options.fetchRows({ offset: 1, limit: 1 }), [["b", 2]]);
   });
 
   it("maps schema identity, widths, formatting, and external sort to columns", () => {
@@ -126,34 +132,38 @@ describe("SQLite CanvasGrid adapter", () => {
       { columnId: 9, direction: "desc" },
     );
 
-    expect(columns[0]).toEqual(
-      jasmine.objectContaining({ id: 7, key: 7, label: "name", width: 180, sortDirection: 0 }),
-    );
-    expect(columns[1].sortDirection).toBe(-1);
-    expect(columns[1].formatCell(["t", "trimmed", 1])).toBe("trimmed…");
+    assert.partialDeepStrictEqual(columns[0], {
+      id: 7,
+      key: 7,
+      label: "name",
+      width: 180,
+      sortDirection: 0,
+    });
+    assert.equal(columns[1].sortDirection, -1);
+    assert.equal(columns[1].formatCell(["t", "trimmed", 1]), "trimmed…");
   });
 
-  it("is the grid element rather than an Etch host around one", () => {
-    const selectionChanged = jasmine.createSpy("selectionChanged");
+  it("is the grid element rather than an Etch host around one", (testContext) => {
+    const selectionChanged = testContext.mock.fn();
     grid = new SQLiteCanvasGrid(props({ onSelectionChange: selectionChanged }));
 
-    expect(grid.element.classList.contains("sqlite-view-grid")).toBe(true);
-    expect(grid.element.querySelectorAll("canvas").length).toBe(2);
-    expect(grid.element.querySelector(".sqlite-view-grid-host")).toBeNull();
-    expect(grid.windowMode).toBe(true);
-    expect(grid.baseRow).toBe(20);
-    expect(grid.publicActiveCell()).toEqual({
+    assert.equal(grid.element.classList.contains("sqlite-view-grid"), true);
+    assert.equal(grid.element.querySelectorAll("canvas").length, 2);
+    assert.equal(grid.element.querySelector(".sqlite-view-grid-host"), null);
+    assert.equal(grid.windowMode, true);
+    assert.equal(grid.baseRow, 20);
+    assert.deepEqual(grid.publicActiveCell(), {
       row: 20,
       column: 0,
       windowRow: 0,
     });
-    expect(selectionChanged).toHaveBeenCalled();
+    assert.ok(selectionChanged.mock.callCount() > 0);
   });
 
-  it("updates the source, callbacks, busy state, and ARIA through one lifecycle", async () => {
-    const firstConfirm = jasmine.createSpy("firstConfirm");
-    const nextConfirm = jasmine.createSpy("nextConfirm");
-    const nextSort = jasmine.createSpy("nextSort");
+  it("updates the source, callbacks, busy state, and ARIA through one lifecycle", async (testContext) => {
+    const firstConfirm = testContext.mock.fn();
+    const nextConfirm = testContext.mock.fn();
+    const nextSort = testContext.mock.fn();
     grid = new SQLiteCanvasGrid(props({ onConfirm: firstConfirm }));
     grid.startSelection({ zone: "body", row: 1, column: 1 });
 
@@ -172,27 +182,27 @@ describe("SQLite CanvasGrid adapter", () => {
       }),
     );
 
-    expect(grid.baseRow).toBe(40);
-    expect(grid.windowRows).toEqual([["c", 3]]);
-    expect(grid.element.getAttribute("aria-busy")).toBe("true");
-    expect(grid.element.getAttribute("aria-label")).toBe("Updated SQLite rows");
-    expect(grid.options.onConfirm).toBe(nextConfirm);
+    assert.equal(grid.baseRow, 40);
+    assert.deepEqual(grid.windowRows, [["c", 3]]);
+    assert.equal(grid.element.getAttribute("aria-busy"), "true");
+    assert.equal(grid.element.getAttribute("aria-label"), "Updated SQLite rows");
+    assert.equal(grid.options.onConfirm, nextConfirm);
     grid.requestSort(1, "descending", "test");
-    const [column, index, request] = nextSort.calls.mostRecent().args;
-    expect(column.key).toBe("value");
-    expect(index).toBe(1);
-    expect(request).toEqual({ direction: "descending", source: "test" });
+    const [column, index, request] = nextSort.mock.calls.at(-1).arguments;
+    assert.equal(column.key, "value");
+    assert.equal(index, 1);
+    assert.deepEqual(request, { direction: "descending", source: "test" });
   });
 
   it("tears down idempotently through CanvasGrid", async () => {
     grid = new SQLiteCanvasGrid(props());
     const element = grid.element;
-    jasmine.attachToDOM(element);
+    globalThis.attachToDOM(element);
 
     await grid.destroy();
-    await expectAsync(grid.destroy()).toBeResolved();
+    await assert.doesNotReject(grid.destroy());
 
-    expect(grid.destroyed).toBe(true);
-    expect(element.isConnected).toBe(false);
+    assert.equal(grid.destroyed, true);
+    assert.equal(element.isConnected, false);
   });
 });

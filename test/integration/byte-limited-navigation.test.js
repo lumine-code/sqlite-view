@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -6,11 +8,10 @@ const { DatabaseSync } = require("node:sqlite");
 describe("SQLite byte-limited backward navigation", () => {
   let directory, temporaryRoot, engine;
 
-  beforeEach(async () => {
-    jasmine.useRealClock();
+  beforeEach(async (t) => {
     for (const method of ["openPath", "openExternal", "openApplication", "showItemInFolder"])
-      spyOn(lumine.shell, method).and.returnValue(Promise.resolve());
-    spyOn(lumine.application, "openWindow").and.returnValue(Promise.resolve());
+      t.mock.method(lumine.shell, method, async () => {});
+    t.mock.method(lumine.application, "openWindow", async () => {});
     temporaryRoot = fs.realpathSync.native(os.tmpdir());
     directory = fs.realpathSync.native(
       fs.mkdtempSync(path.join(temporaryRoot, "sqlite-byte-navigation-")),
@@ -29,7 +30,7 @@ describe("SQLite byte-limited backward navigation", () => {
       database.close();
     }
     await lumine.packages.activatePackage("sqlite-view");
-    const { BrowseEngine } = require("../lib/sqlite/browse-engine");
+    const { BrowseEngine } = require("../../lib/sqlite/browse-engine");
     engine = new BrowseEngine({ path: filePath });
   });
 
@@ -60,12 +61,12 @@ describe("SQLite byte-limited backward navigation", () => {
     it(`includes the final row when jumping to the end of ${name}`, () => {
       const last = engine.page({ ...request(name), direction: "last", totalRows: "80" });
       const ids = last.rows.map((row) => Number(row.cells[0][1]));
-      expect(last.limitedByBytes).toBe(true);
-      expect(ids.at(-1)).toBe(80);
-      expect(Number(last.before.offset)).toBe(ids[0] - 1);
-      expect(Number(last.after.offset)).toBe(80);
-      expect(last.hasNext).toBe(false);
-      expect(last.hasPrevious).toBe(true);
+      assert.equal(last.limitedByBytes, true);
+      assert.equal(ids.at(-1), 80);
+      assert.equal(Number(last.before.offset), ids[0] - 1);
+      assert.equal(Number(last.after.offset), 80);
+      assert.equal(last.hasNext, false);
+      assert.equal(last.hasPrevious, true);
     });
 
     it(`returns the adjacent preceding rows when navigating backward in ${name}`, () => {
@@ -76,10 +77,10 @@ describe("SQLite byte-limited backward navigation", () => {
       const back = engine.page({ ...base, direction: "previous", cursor: page.before });
       const ids = back.rows.map((row) => Number(row.cells[0][1]));
       const boundary = Number(page.before.offset);
-      expect(back.limitedByBytes).toBe(true);
-      expect(ids.at(-1)).toBe(boundary);
-      expect(Number(back.before.offset)).toBe(ids[0] - 1);
-      expect(Number(back.after.offset)).toBe(boundary);
+      assert.equal(back.limitedByBytes, true);
+      assert.equal(ids.at(-1), boundary);
+      assert.equal(Number(back.before.offset), ids[0] - 1);
+      assert.equal(Number(back.after.offset), boundary);
     });
   }
 
@@ -88,8 +89,11 @@ describe("SQLite byte-limited backward navigation", () => {
     const first = engine.page({ ...base, direction: "first" });
     const second = engine.page({ ...base, direction: "next", cursor: first.after });
     const back = engine.page({ ...base, direction: "previous", cursor: second.before });
-    expect(back.rows.map((row) => row.cells[0])).toEqual(first.rows.map((row) => row.cells[0]));
-    expect(back.before.offset).toBe("0");
-    expect(back.after.offset).toBe(first.after.offset);
+    assert.deepEqual(
+      back.rows.map((row) => row.cells[0]),
+      first.rows.map((row) => row.cells[0]),
+    );
+    assert.equal(back.before.offset, "0");
+    assert.equal(back.after.offset, first.after.offset);
   });
 });

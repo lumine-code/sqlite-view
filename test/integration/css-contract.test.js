@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 
@@ -5,7 +7,7 @@ describe("SQLite sidebar CSS roles", () => {
   let stylesheet, view;
   beforeEach(() => {
     stylesheet = lumine.styles.addStyleSheet(
-      fs.readFileSync(path.join(__dirname, "../styles/main.css"), "utf8"),
+      fs.readFileSync(path.join(__dirname, "../../styles/main.css"), "utf8"),
       { priority: 1000 },
     );
     view = document.createElement("div");
@@ -21,20 +23,20 @@ describe("SQLite sidebar CSS roles", () => {
       view.style.setProperty(`--${name}`, value);
     view.innerHTML =
       '<div class="sqlite-view-object-group-title">Tables</div><button class="sqlite-view-object selected"><span>records</span><small>12 rows</small></button>';
-    jasmine.attachToDOM(view);
+    globalThis.attachToDOM(view);
   });
   afterEach(() => stylesheet.dispose());
 
   it("uses the selected foreground for both object names and their small counts", () => {
     const selected = view.querySelector("button");
-    expect(getComputedStyle(selected).backgroundColor).toBe("rgb(15, 25, 35)");
-    expect(getComputedStyle(selected.querySelector("span")).color).toBe("rgb(230, 240, 250)");
-    expect(getComputedStyle(selected.querySelector("small")).color).toBe("rgb(230, 240, 250)");
+    assert.equal(getComputedStyle(selected).backgroundColor, "rgb(15, 25, 35)");
+    assert.equal(getComputedStyle(selected.querySelector("span")).color, "rgb(230, 240, 250)");
+    assert.equal(getComputedStyle(selected.querySelector("small")).color, "rgb(230, 240, 250)");
   });
 
   it("lets the grid palette control the sidebar's data headings", () => {
     const heading = getComputedStyle(view.querySelector(".sqlite-view-object-group-title"));
-    expect(heading.backgroundColor).toBe("rgb(30, 40, 50)");
-    expect(heading.color).toBe("rgb(180, 190, 200)");
+    assert.equal(heading.backgroundColor, "rgb(30, 40, 50)");
+    assert.equal(heading.color, "rgb(180, 190, 200)");
   });
 });
