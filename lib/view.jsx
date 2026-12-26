@@ -216,7 +216,7 @@ class SQLiteViewComponent {
     this.transitionSnapshot = null;
     this.loading = false;
     this.loadingVisible = false;
-    this.refs.dataGrid?.setBusy(false);
+    // SQLiteCanvasGrid clears aria-busy when Etch publishes the rows and controls.
   }
 
   // Etch can still be showing the previous grid after the request completes.

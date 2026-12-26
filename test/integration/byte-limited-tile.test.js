@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const dataPageReady = require("./data-page-ready");
 
 describe("SQLite backward page column alignment", () => {
   let directory, temporaryRoot, item, component, child;
@@ -40,10 +41,7 @@ describe("SQLite backward page column alignment", () => {
     item = await lumine.workspace.open(filePath);
     component = item.component;
     child = component.client.task.childProcess;
-    await conditionPromise(
-      () => component.currentPage && !component.loading,
-      "actual SQLite first page",
-    );
+    await conditionPromise(() => dataPageReady(component), "actual SQLite first page");
   });
 
   afterEach(async () => {

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const dataPageReady = require("./data-page-ready");
 
 describe("SQLite object column context", () => {
   let directory, temporary, item, component, children;
@@ -37,7 +38,8 @@ describe("SQLite object column context", () => {
     component = item.component;
     children = [component.client.task.childProcess];
     await conditionPromise(
-      () => component.selectedName === "alpha" && component.currentPage && !component.loading,
+      () => component.selectedName === "alpha" && dataPageReady(component),
+      "the first table with its sort controls enabled",
     );
     t.mock.method(component, "selectObject");
   });
@@ -65,9 +67,15 @@ describe("SQLite object column context", () => {
   const ids = () => component.currentPage?.rows.map((row) => row.cells[0]?.[1]);
   async function sort() {
     component.refs.sortColumn.setValue(1, { emit: true });
-    await conditionPromise(() => component.sortColumnId === 1);
+    await conditionPromise(
+      () => component.sortColumnId === 1 && !component.refs.sortDirection.disabled,
+      "the selected column and enabled sort direction",
+    );
     component.refs.sortDirection.setValue("asc", { emit: true });
-    await conditionPromise(() => !component.loading && component.sort?.direction === "asc");
+    await conditionPromise(
+      () => dataPageReady(component) && component.sort?.direction === "asc",
+      "the sorted page",
+    );
     assert.deepEqual(ids(), ["2", "1"]);
   }
   it("starts the new object without a sort column from the previous schema", async () => {
@@ -86,7 +94,10 @@ describe("SQLite object column context", () => {
     component.refs.filterValue.value = "b";
     component.refs.filterValue.dispatchEvent(new Event("input", { bubbles: true }));
     component.refs.applyFilter.click();
-    await conditionPromise(() => !component.loading && component.filters.length === 1);
+    await conditionPromise(
+      () => dataPageReady(component) && component.filters.length === 1,
+      "the filtered page",
+    );
     assert.deepEqual(ids(), ["1"]);
     await select("beta");
     assert.equal(component.error, null);

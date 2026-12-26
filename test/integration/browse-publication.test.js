@@ -4,15 +4,15 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const dataPageReady = require("./data-page-ready");
 
 describe("SQLite browse publication ownership", () => {
   let directory, file, item, component, children;
   async function ready(name) {
     await conditionPromise(
-      () => component?.selectedName === name && component.currentPage && !component.loading,
+      () => component?.selectedName === name && dataPageReady(component),
       `SQLite table ${name}`,
     );
-    await component.patch();
   }
   beforeEach(async () => {
     const workspace = lumine.workspace.getElement();
@@ -128,6 +128,12 @@ describe("SQLite browse publication ownership", () => {
     const rows = grid.windowRows;
     const key = grid.props.dataKey;
     const draw = grid.drawBase.bind(grid);
+    const readyRows = new Set();
+    const setBusy = grid.setBusy.bind(grid);
+    t.mock.method(grid, "setBusy", (busy) => {
+      if (!busy) readyRows.add(grid.windowRows[0]?.[1]?.[1]);
+      return setBusy(busy);
+    });
     let painted;
     t.mock.method(grid, "drawBase", () => {
       draw();
@@ -175,6 +181,7 @@ describe("SQLite browse publication ownership", () => {
     assert.equal(grid.element.getAttribute("aria-busy"), "false");
     assert.equal(grid.windowRows[0][1][1], "B-one");
     assert.equal(painted, grid.windowRows);
+    assert.deepEqual([...readyRows], ["B-one"]);
     assert.equal(component.refs.filterColumn.disabled, false);
     assert.deepEqual(box(), original);
   });
@@ -278,11 +285,10 @@ describe("SQLite browse publication ownership", () => {
       await conditionPromise(
         () =>
           component.currentPage !== old &&
-          !component.loading &&
+          dataPageReady(component) &&
           component.nextPage &&
           component.previousPage,
       );
-      await component.patch();
       await new Promise(requestAnimationFrame);
       assert.equal(component.currentPage, target);
       const shown = anchor();
@@ -302,9 +308,8 @@ describe("SQLite browse publication ownership", () => {
       );
       button.click();
       await conditionPromise(
-        () => !component.loading && component.nextPage && component.previousPage,
+        () => dataPageReady(component) && component.nextPage && component.previousPage,
       );
-      await component.patch();
       await new Promise(requestAnimationFrame);
       assert.equal(component.currentPage, target);
       assert.equal(grid.publicActiveCell().row, Number(target.before.offset));

@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const dataPageReady = require("./data-page-ready");
 
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sqlite-view-ui-spec-"));
@@ -159,14 +160,7 @@ describe("SQLite View integration", () => {
   async function waitForDataView(item, message = "the SQLite view") {
     await conditionPromise(() => {
       const component = item.component;
-      return Boolean(
-        component?.currentPage &&
-        !component.loading &&
-        component.refs?.dataGrid &&
-        component.refs.dataGrid.props.dataKey === `data:${component.dataKey}` &&
-        component.refs.applyFilter &&
-        !component.refs.applyFilter.disabled,
-      );
+      return Boolean(dataPageReady(component) && component.refs.applyFilter?.disabled === false);
     }, message);
     trackWorkers(item);
   }
@@ -676,7 +670,7 @@ describe("SQLite View integration", () => {
 
       component.refs.sortDirection.setValue("asc", { emit: true });
       await conditionPromise(
-        () => !component.loading && component.sort?.direction === "asc",
+        () => dataPageReady(component) && component.sort?.direction === "asc",
         "the applied sort",
       );
       assert.deepEqual(component.sort, { columnId: 1, direction: "asc" });
@@ -701,7 +695,7 @@ describe("SQLite View integration", () => {
 
       component.refs.applyFilter.click();
       await conditionPromise(
-        () => !component.loading && component.filters.length === 1,
+        () => dataPageReady(component) && component.filters.length === 1,
         "the first applied filter",
       );
       assert.deepEqual(component.filters[0].value, ["t", "displacements_increment"]);
@@ -710,7 +704,7 @@ describe("SQLite View integration", () => {
 
       component.refs.applyFilter.click();
       await conditionPromise(
-        () => !component.loading && component.filters.length === 2,
+        () => dataPageReady(component) && component.filters.length === 2,
         "the empty applied filter",
       );
       assert.deepEqual(component.filters[1].value, ["t", ""]);
@@ -793,7 +787,7 @@ describe("SQLite View integration", () => {
       grid.contextTarget = { zone: "column", row: 0, column: 1 };
       lumine.commands.dispatch(grid.element, "sqlite-view:grid-sort-descending");
       await conditionPromise(
-        () => !component.loading && component.sort?.direction === "desc",
+        () => dataPageReady(component) && component.sort?.direction === "desc",
         "the descending grid sort",
       );
       assert.equal(component.sort.columnId, 1);
@@ -801,7 +795,7 @@ describe("SQLite View integration", () => {
 
       lumine.commands.dispatch(grid.element, "sqlite-view:grid-clear-sort");
       await conditionPromise(
-        () => !component.loading && component.sort == null,
+        () => dataPageReady(component) && component.sort == null,
         "the cleared grid sort",
       );
       assert.equal(
@@ -839,8 +833,10 @@ describe("SQLite View integration", () => {
 
       component.stopLoading();
       assert.equal(component.loadingIndicatorTimer, null);
+      assert.equal(component.refs.dataGrid.element.getAttribute("aria-busy"), "true");
       component.status = "Fast table ready";
       await component.patch();
+      assert.equal(component.refs.dataGrid.element.getAttribute("aria-busy"), "false");
       assert.equal(component.loadingVisible, false);
       assert.equal(component.status, "Fast table ready");
 
@@ -855,7 +851,7 @@ describe("SQLite View integration", () => {
       );
       assert.equal(component.status, "Loading slow table…");
       component.stopLoading();
-      assert.equal(component.refs.dataGrid.element.getAttribute("aria-busy"), "false");
+      assert.equal(component.refs.dataGrid.element.getAttribute("aria-busy"), "true");
       component.status = "Slow table ready";
       await component.patch();
       assert.equal(component.refs.dataGrid.element.getAttribute("aria-busy"), "false");
