@@ -14,7 +14,8 @@ const { statementAt } = require("./sql-statement");
 
 const { MAX_PAGE_COLUMNS: COLUMN_TILE } = require("./sqlite/constants");
 const TILE_CACHE_FLOOR = 2;
-const LOADING_INDICATOR_DELAY_MS = 50;
+const LOADING_INDICATOR_DELAY_MS = 200;
+const STALE_GRID_READ = new Error("The displayed SQLite window changed while copying.");
 const LOADING_CELL = Object.freeze(["loading"]);
 
 class SQLiteViewComponent {
@@ -188,27 +189,17 @@ class SQLiteViewComponent {
     await etch.update(this);
   }
 
-  startLoading(message, { continueExisting = false } = {}) {
-    const wasLoading = this.loading;
-    const continuing = continueExisting && wasLoading;
-    const alreadyVisible = wasLoading && this.loadingVisible;
-    if (!wasLoading) this.statusBeforeLoading = this.status;
-    this.loading = true;
-    this.refs.dataGrid?.setBusy(true);
+  startLoading(message) {
+    // Catalog, description, first page and retries share one waiting period.
+    this.error = null;
     this.pendingLoadingMessage = message;
-    if (continuing) {
+    if (this.loading) {
       if (this.loadingVisible) this.status = message;
       return;
     }
-    clearTimeout(this.loadingIndicatorTimer);
-    if (alreadyVisible) {
-      this.loadingIndicatorTimer = null;
-      this.loadingVisible = true;
-      this.status = message;
-      return;
-    }
-    if (wasLoading) this.status = this.statusBeforeLoading;
-    this.loadingVisible = false;
+    this.preserveVisibleTable();
+    this.loading = true;
+    this.refs.dataGrid?.setBusy(true);
     this.loadingIndicatorTimer = setTimeout(() => {
       this.loadingIndicatorTimer = null;
       if (!this.loading || this.destroyed) return;
@@ -222,15 +213,19 @@ class SQLiteViewComponent {
     clearTimeout(this.loadingIndicatorTimer);
     this.loadingIndicatorTimer = null;
     this.pendingLoadingMessage = null;
+    this.transitionSnapshot = null;
     this.loading = false;
     this.loadingVisible = false;
     this.refs.dataGrid?.setBusy(false);
   }
 
+  // Etch can still be showing the previous grid after the request completes.
+  get browseBusy() {
+    return this.loading || this.refs.dataGrid?.props?.loading === true;
+  }
+
   getDisplayState() {
-    if (this.loading && !this.loadingVisible && this.transitionSnapshot) {
-      return this.transitionSnapshot;
-    }
+    if (this.transitionSnapshot) return this.transitionSnapshot;
     return {
       selectedName: this.selectedName,
       description: this.description,
@@ -240,25 +235,26 @@ class SQLiteViewComponent {
       totalRows: this.totalRows,
       cellDetail: this.cellDetail,
       dataKey: this.dataKey,
+      visibleColumns: this.visibleColumns,
+      sort: this.sort,
+      sortColumnId: this.sortColumnId,
+      sortDirection: this.sortDirection,
+      filters: this.filters,
+      filterColumnId: this.filterColumnId,
+      filterOperator: this.filterOperator,
+      filterValue: this.filterValue,
     };
   }
 
   preserveVisibleTable() {
-    if (this.loadingVisible) return;
-    const display = this.getDisplayState();
-    if (!display.description && !display.currentPage) return;
-    this.transitionSnapshot = { ...display };
-  }
-
-  finishTableTransition() {
-    this.transitionSnapshot = null;
+    if (this.loading || this.transitionSnapshot || (!this.description && !this.currentPage)) return;
+    this.transitionSnapshot = this.getDisplayState();
   }
 
   async loadCatalog(message = "Reading schema…") {
     this.retireBrowseOperations();
     const generation = ++this.pageGeneration;
     this.startLoading(message);
-    this.error = null;
     await this.patch();
     if (this.destroyed || generation !== this.pageGeneration) return;
     try {
@@ -275,7 +271,7 @@ class SQLiteViewComponent {
       await this.patch();
       if (this.destroyed || generation !== this.pageGeneration) return;
       if (firstObject) {
-        await this.selectObject(firstObject.name, { continueLoading: true });
+        await this.selectObject(firstObject.name);
       } else {
         this.description = null;
         this.currentPage = null;
@@ -283,7 +279,6 @@ class SQLiteViewComponent {
         this.nextPage = null;
         this.totalRows = null;
         this.dataKey += 1;
-        this.finishTableTransition();
         this.stopLoading();
         this.status = "No schema objects";
         await this.patch();
@@ -295,7 +290,7 @@ class SQLiteViewComponent {
     }
   }
 
-  async selectObject(name, { continueLoading = false } = {}) {
+  async selectObject(name) {
     const object = this.catalog?.objects.find((entry) => entry.name === name);
     if (!object) return;
     this.retireBrowseOperations();
@@ -317,15 +312,13 @@ class SQLiteViewComponent {
     this.nextPage = null;
     this.totalRows = null;
     this.cellDetail = null;
-    this.error = null;
-    this.startLoading(`Loading ${name}…`, { continueExisting: continueLoading });
+    this.startLoading(`Loading ${name}…`);
     this.dataKey += 1;
     await this.patch();
     if (this.destroyed || generation !== this.pageGeneration) return;
     if (!isDataObject(object)) {
       this.mode = "structure";
       this.description = object;
-      this.finishTableTransition();
       this.stopLoading();
       this.status = object.type;
       await this.patch();
@@ -335,7 +328,7 @@ class SQLiteViewComponent {
       const description = await this.client.request("describe", { name });
       if (generation !== this.pageGeneration) return;
       this.description = description;
-      await this.loadFirstPage(generation, { continueLoading: true });
+      await this.loadFirstPage(generation);
     } catch (error) {
       if (generation === this.pageGeneration) this.setError(error);
     }
@@ -516,6 +509,8 @@ class SQLiteViewComponent {
   }
 
   handleVisibleColumns(range) {
+    if (this.transitionSnapshot && this.selectedName !== this.transitionSnapshot.selectedName)
+      return;
     this.visibleColumns = range;
     const tiles = new Set(this.visibleTileIndexes(range));
     const pages = [this.currentPage, this.previousPage, this.nextPage].filter(
@@ -550,7 +545,9 @@ class SQLiteViewComponent {
     }
   }
 
-  async resolveGridCell({ absoluteRow, columnIndex, value }) {
+  async resolveGridCell({ absoluteRow, windowRow, columnIndex, record, value }) {
+    if (this.browseBusy || (record && this.refs.dataGrid.windowRows[windowRow] !== record))
+      throw STALE_GRID_READ;
     if (value?.[0] !== "loading") return value;
     const pages = [this.previousPage, this.currentPage, this.nextPage].filter(Boolean);
     const page = pages.find((candidate) => {
@@ -566,9 +563,14 @@ class SQLiteViewComponent {
     // Offscreen copies must not evict visible data or return loading markers.
     let copy = this.copyTiles.get(page);
     if (copy?.tile !== tile) {
-      const result = await this.ensurePageTile(page, tile, { required: true });
-      if (!result || page.generation !== this.pageGeneration)
-        throw new Error("The selected SQLite page changed while copying.");
+      let result;
+      try {
+        result = await this.ensurePageTile(page, tile, { required: true });
+      } catch (error) {
+        if (page.generation !== this.pageGeneration) throw STALE_GRID_READ;
+        throw error;
+      }
+      if (!result || page.generation !== this.pageGeneration) throw STALE_GRID_READ;
       copy = { tile, result };
       this.copyTiles.set(page, copy);
     }
@@ -578,25 +580,38 @@ class SQLiteViewComponent {
     return row.cells[columnIndex % COLUMN_TILE];
   }
 
-  async loadFirstPage(generation = ++this.pageGeneration, { continueLoading = false } = {}) {
+  async loadFirstPage(generation = ++this.pageGeneration) {
     this.retireBrowseOperations();
-    this.startLoading("Loading rows…", { continueExisting: continueLoading });
+    this.startLoading("Loading rows…");
     await this.patch();
     if (this.destroyed || generation !== this.pageGeneration) return;
     try {
       const page = await this.requestPage("first", null, generation);
-      if (!page || generation !== this.pageGeneration) return;
+      if (generation !== this.pageGeneration) return;
       this.currentPage = page;
       this.previousPage = null;
       this.nextPage = null;
-      this.finishTableTransition();
       this.stopLoading();
       this.dataKey += 1;
-      this.updatePageStatus();
+      if (page) this.updatePageStatus();
+      else this.status = "No rows";
       await this.patch();
       this.prefetch("next", generation);
     } catch (error) {
-      if (generation === this.pageGeneration) this.setError(error);
+      if (generation !== this.pageGeneration) return;
+      const displayed = this.transitionSnapshot;
+      if (displayed?.currentPage && displayed.currentPage === this.currentPage) {
+        // A failed filter or sort leaves the old rows on screen. Restore
+        // their criteria without reviving pending tile reads from that page.
+        const restore = (value) => value && { ...value, generation, pendingTiles: new Map() };
+        Object.assign(this, displayed, {
+          dataKey: this.dataKey + 1,
+          currentPage: restore(displayed.currentPage),
+          previousPage: restore(displayed.previousPage),
+          nextPage: restore(displayed.nextPage),
+        });
+      }
+      this.setError(error);
     }
   }
 
@@ -637,43 +652,37 @@ class SQLiteViewComponent {
     }
   }
 
-  async next() {
-    if (!this.currentPage?.hasNext || this.loading) return;
-    const generation = this.pageGeneration;
-    this.startLoading("Loading rows…");
-    await this.patch();
-    try {
-      const next = await this.adjacentPage("next", generation);
-      if (!next || generation !== this.pageGeneration) return;
-      this.previousPage = this.currentPage;
-      this.currentPage = next;
-      this.nextPage = null;
-      this.stopLoading();
-      this.dataKey += 1;
-      this.updatePageStatus();
-      await this.patch();
-      this.prefetch("next", generation);
-    } catch (error) {
-      if (generation === this.pageGeneration) this.setError(error);
-    }
+  next(request) {
+    return this.turnPage("next", request);
   }
 
-  async previous() {
-    if (!this.currentPage?.hasPrevious || this.loading) return;
+  previous(request) {
+    return this.turnPage("previous", request);
+  }
+
+  async turnPage(direction, request) {
+    const forward = direction === "next";
+    if (this.browseBusy || !(forward ? this.currentPage?.hasNext : this.currentPage?.hasPrevious))
+      return;
     const generation = this.pageGeneration;
     this.startLoading("Loading rows…");
     await this.patch();
     try {
-      const previous = await this.adjacentPage("previous", generation);
-      if (!previous || generation !== this.pageGeneration) return;
-      this.nextPage = this.currentPage;
-      this.currentPage = previous;
-      this.previousPage = null;
+      const page = await this.adjacentPage(direction, generation);
+      if (this.destroyed || generation !== this.pageGeneration) return;
+      if (page) {
+        this.previousPage = forward ? this.currentPage : null;
+        this.nextPage = forward ? null : this.currentPage;
+        this.currentPage = page;
+      }
       this.stopLoading();
       this.dataKey += 1;
+      // Pager buttons reveal the requested page. Scroll and keyboard requests
+      // from CanvasGrid retain the viewport or the pending keyboard target.
+      if (page && !request) this.pagerKey = this.dataKey;
       this.updatePageStatus();
       await this.patch();
-      this.prefetch("previous", generation);
+      this.prefetch(direction, generation);
     } catch (error) {
       if (generation === this.pageGeneration) this.setError(error);
     }
@@ -696,6 +705,7 @@ class SQLiteViewComponent {
   }
 
   announceActiveRow(active) {
+    if (this.browseBusy) return;
     const absoluteRow = active?.row;
     if (!Number.isInteger(absoluteRow) || absoluteRow < 0) return;
     const logical = BigInt(absoluteRow) + 1n;
@@ -704,13 +714,13 @@ class SQLiteViewComponent {
   }
 
   async applyFilter() {
-    if (this.destroyed || this.loading) return;
+    if (this.destroyed || this.browseBusy) return;
     if (this.filterColumnId === "") {
       const { ownerDocument } = this.element;
       const generation = ++this.filterFocusGeneration;
       const canFocus = () =>
         !this.destroyed &&
-        !this.loading &&
+        !this.browseBusy &&
         this.filterFocusGeneration === generation &&
         this.mode === "data" &&
         this.filterColumnId === "" &&
@@ -731,6 +741,7 @@ class SQLiteViewComponent {
     if (!Number.isInteger(columnId) || !op || this.filters.length >= 8) return;
     const filter = { columnId, op };
     if (op !== "is-null" && op !== "not-null") filter.value = scalarFromInput(this.filterValue);
+    this.preserveVisibleTable();
     this.filters = [...this.filters, filter];
     this.filterValue = "";
     this.totalRows = null;
@@ -743,14 +754,15 @@ class SQLiteViewComponent {
   }
 
   async removeFilter(index) {
-    if (this.loading) return;
+    if (this.browseBusy) return;
+    this.preserveVisibleTable();
     this.filters = this.filters.filter((_, current) => current !== index);
     this.totalRows = null;
     await this.loadFirstPage(++this.pageGeneration);
   }
 
   async changeSort(columnId, direction) {
-    if (this.loading) return;
+    if (this.browseBusy) return;
     const id = Number(columnId);
     const hasColumn = columnId !== "" && Number.isInteger(id);
     const normalizedDirection =
@@ -761,6 +773,7 @@ class SQLiteViewComponent {
         : null;
     const unchanged =
       this.sort?.columnId === nextSort?.columnId && this.sort?.direction === nextSort?.direction;
+    if (!unchanged) this.preserveVisibleTable();
     this.sortColumnId = hasColumn ? id : "";
     this.sortDirection = normalizedDirection;
     this.sort = nextSort;
@@ -787,7 +800,7 @@ class SQLiteViewComponent {
   }
 
   async countRows({ goToEnd = false } = {}) {
-    if (this.destroyed || !this.description || this.counting || this.loading) return;
+    if (this.destroyed || !this.description || this.counting || this.browseBusy) return;
     const request = { generation: this.pageGeneration };
     this.countRequest = request;
     const isCurrent = () =>
@@ -975,7 +988,16 @@ class SQLiteViewComponent {
   }
 
   async showCell({ columnDefinition, record }) {
-    if (this.destroyed || !record?.rowKey || !this.description || this.loading) return;
+    // CanvasGrid resolves the row asynchronously. A later table can have
+    // the same row key but never owns that record.
+    if (
+      this.destroyed ||
+      this.browseBusy ||
+      !record?.rowKey ||
+      !this.description ||
+      !this.refs.dataGrid.windowRows.includes(record)
+    )
+      return;
     const request = { generation: this.pageGeneration };
     this.cellRequest = request;
     const isCurrent = () =>
@@ -1065,7 +1087,6 @@ class SQLiteViewComponent {
     if (this.queryRows.length) this.queryStale = true;
     this.fileAvailable = false;
     this.client.suspend();
-    this.finishTableTransition();
     this.stopLoading();
     this.error = {
       code: "FILE_DELETED",
@@ -1103,7 +1124,6 @@ class SQLiteViewComponent {
     if (!this.fileAvailable && ["SUSPENDED", "RESTARTED", "DESTROYED"].includes(error?.code)) {
       return;
     }
-    this.finishTableTransition();
     this.stopLoading();
     this.error = { code: error?.code || "SQLITE_ERROR", message: error?.message || String(error) };
     this.status = this.error.message;
@@ -1111,18 +1131,23 @@ class SQLiteViewComponent {
   }
 
   getSerializableState() {
+    const display = this.getDisplayState();
     const grid = this.refs.dataGrid;
     const widths = grid?.getColumnWidths();
-    if (Array.isArray(widths) && this.description?.columns) {
+    if (
+      Array.isArray(widths) &&
+      grid.props.tableName === display.selectedName &&
+      display.description?.columns
+    ) {
       this.columnWidths = {
         ...this.columnWidths,
-        [this.selectedName]: Object.fromEntries(
-          this.description.columns.map((column, index) => [column.id, widths[index]]),
+        [display.selectedName]: Object.fromEntries(
+          display.description.columns.map((column, index) => [column.id, widths[index]]),
         ),
       };
     }
     return {
-      selectedObject: this.selectedName,
+      selectedObject: display.selectedName,
       mode: this.mode,
       ...(this.queryText.length <= 65536
         ? {
@@ -1130,8 +1155,8 @@ class SQLiteViewComponent {
               typeof this.queryText === "string" ? this.queryText : this.queryText.toString(),
           }
         : { queryTextSnapshot: TextBuffer.createTextSnapshot(this.queryText) }),
-      sort: this.sort,
-      filters: this.filters,
+      sort: display.sort,
+      filters: display.filters,
       columnWidths: this.columnWidths,
       sidebarWidth: this.sidebarWidth,
       showSystem: this.showSystem,
@@ -1139,6 +1164,7 @@ class SQLiteViewComponent {
   }
 
   capturePaneViewState() {
+    const display = this.getDisplayState();
     const page = (value) =>
       value && {
         ...value,
@@ -1154,12 +1180,12 @@ class SQLiteViewComponent {
       status: this.status,
       queryRunning: !!this.queryRunning,
       queryStale: !!this.queryStale || !!this.queryRunning,
-      description: this.description,
-      currentPage: page(this.currentPage),
-      previousPage: page(this.previousPage),
-      nextPage: page(this.nextPage),
-      totalRows: this.totalRows,
-      visibleColumns: this.visibleColumns,
+      description: display.description,
+      currentPage: page(display.currentPage),
+      previousPage: page(display.previousPage),
+      nextPage: page(display.nextPage),
+      totalRows: display.totalRows,
+      visibleColumns: display.visibleColumns,
       dataGrid: this.refs.dataGrid?.captureState(),
       queryGrid: this.refs.queryGrid?.captureState(),
       sidebarScrollTop: this.refs.sidebar?.scrollTop,
@@ -1276,6 +1302,7 @@ class SQLiteViewComponent {
   }
 
   renderSidebar() {
+    const { selectedName } = this.getDisplayState();
     const groups = groupObjects(this.catalog?.objects || []);
     return (
       <aside className={`sqlite-view-sidebar ${this.mode === "query" ? "is-hidden" : ""}`}>
@@ -1320,12 +1347,12 @@ class SQLiteViewComponent {
                 : objects.map((object) => (
                     <button
                       type="button"
-                      className={`sqlite-view-object ${object.name === this.selectedName ? "selected" : ""}`}
+                      className={`sqlite-view-object ${object.name === selectedName ? "selected" : ""}`}
                       role="treeitem"
                       tabIndex="-1"
                       attributes={{
                         "data-object": object.name,
-                        "aria-selected": object.name === this.selectedName ? "true" : "false",
+                        "aria-selected": object.name === selectedName ? "true" : "false",
                       }}
                       onClick={() => this.selectObject(object.name)}
                     >
@@ -1360,7 +1387,7 @@ class SQLiteViewComponent {
           ))}
         </div>
         <span className={`sqlite-view-current-object ${this.mode === "query" ? "is-hidden" : ""}`}>
-          {this.selectedName || "No object selected"}
+          {this.getDisplayState().selectedName || "No object selected"}
         </span>
         <button
           type="button"
@@ -1390,7 +1417,7 @@ class SQLiteViewComponent {
           <SelectBox
             ref="sortColumn"
             ariaLabel="Sort column"
-            value={this.sortColumnId}
+            value={display.sortColumnId}
             disabled={this.loading}
             onDidChange={({ value }) => this.changeSort(value, this.sortDirection)}
             items={[
@@ -1401,8 +1428,8 @@ class SQLiteViewComponent {
           <SelectBox
             ref="sortDirection"
             ariaLabel="Sort direction"
-            value={this.sortDirection}
-            disabled={this.loading || this.sortColumnId === ""}
+            value={display.sortDirection}
+            disabled={this.loading || display.sortColumnId === ""}
             onDidChange={({ value }) => this.changeSort(this.sortColumnId, value)}
             items={[
               { value: "none", label: "Unsorted" },
@@ -1413,8 +1440,10 @@ class SQLiteViewComponent {
           <SelectBox
             ref="filterColumn"
             ariaLabel="Filter column"
-            value={this.filterColumnId}
+            disabled={this.loading}
+            value={display.filterColumnId}
             onDidChange={({ value }) => {
+              if (this.browseBusy) return;
               this.filterColumnId = value;
               this.patch();
             }}
@@ -1426,8 +1455,10 @@ class SQLiteViewComponent {
           <SelectBox
             ref="filterOperator"
             ariaLabel="Filter operator"
-            value={this.filterOperator}
+            disabled={this.loading}
+            value={display.filterOperator}
             onDidChange={({ value }) => {
+              if (this.browseBusy) return;
               this.filterOperator = value;
               this.patch();
             }}
@@ -1450,9 +1481,10 @@ class SQLiteViewComponent {
             type="text"
             placeholder="Value"
             aria-label="Filter value"
-            value={this.filterValue}
-            disabled={["is-null", "not-null"].includes(this.filterOperator)}
+            value={display.filterValue}
+            disabled={this.loading || ["is-null", "not-null"].includes(display.filterOperator)}
             onInput={(event) => {
+              if (this.browseBusy) return;
               this.filterValue = event.target.value;
             }}
             onKeyDown={(event) => event.key === "Enter" && this.applyFilter()}
@@ -1461,9 +1493,9 @@ class SQLiteViewComponent {
             ref="applyFilter"
             type="button"
             className="btn"
-            title={this.filterColumnId === "" ? "Choose a filter column first" : "Apply filter"}
+            title={display.filterColumnId === "" ? "Choose a filter column first" : "Apply filter"}
             onClick={() => this.applyFilter()}
-            disabled={this.loading || this.filters.length >= 8}
+            disabled={this.loading || display.filters.length >= 8}
           >
             Apply
           </button>
@@ -1471,7 +1503,7 @@ class SQLiteViewComponent {
             type="button"
             className="btn"
             onClick={() => this.countRows()}
-            disabled={this.counting}
+            disabled={this.loading || this.counting}
           >
             Count
           </button>
@@ -1488,14 +1520,15 @@ class SQLiteViewComponent {
             </span>
           ) : null}
         </div>
-        {this.filters.length ? (
+        {display.filters.length ? (
           <div className="sqlite-view-filters">
-            {this.filters.map((filter, index) => (
+            {display.filters.map((filter, index) => (
               <button
                 type="button"
                 className="sqlite-view-filter"
                 onClick={() => this.removeFilter(index)}
                 title="Remove filter"
+                disabled={this.loading}
               >
                 {columnName(columns, filter.columnId)} {filter.op}{" "}
                 {filter.value ? formatScalar(filter.value) : ""} ×
@@ -1505,21 +1538,29 @@ class SQLiteViewComponent {
         ) : null}
         <SQLiteCanvasGrid
           ref="dataGrid"
+          tableName={display.selectedName}
           dataKey={`data:${display.dataKey}`}
-          columns={sqliteColumns(columns, this.columnWidths[display.selectedName] || {}, this.sort)}
+          columns={sqliteColumns(
+            columns,
+            this.columnWidths[display.selectedName] || {},
+            display.sort,
+          )}
           rows={rows}
           baseRow={Number(firstPage?.before?.offset || 0)}
+          pageTarget={this.pagerKey === display.dataKey ? Number(page.before.offset) : null}
           totalRows={display.totalRows == null ? null : Number(display.totalRows)}
           hasPrevious={Boolean(firstPage?.hasPrevious)}
           hasNext={Boolean(lastPage?.hasNext)}
           ariaLabel={`Rows from ${display.selectedName || "SQLite object"}`}
           loading={this.loading}
-          onNeedPrevious={() => this.previous()}
-          onNeedNext={() => this.next()}
+          onNeedPrevious={(request) => this.previous(request)}
+          onNeedNext={(request) => this.next(request)}
           onRequestEnd={() => this.countRows({ goToEnd: true })}
           onSort={(column, _index, request) => this.requestGridSort(column, request)}
           onConfirm={(cell) => this.showCell(cell)}
-          onError={(error) => this.setError(error)}
+          onError={(error) => {
+            if (error !== STALE_GRID_READ && !this.browseBusy) this.setError(error);
+          }}
           onSelectionChange={(_selections, active) => this.announceActiveRow(active)}
           onVisibleColumnsChange={(range) => this.handleVisibleColumns(range)}
           resolveCell={(context) => this.resolveGridCell(context)}
@@ -1713,9 +1754,17 @@ class SQLiteViewComponent {
         </div>
         <footer className="sqlite-view-status" role="status" aria-live="polite">
           {this.loadingVisible || this.queryRunning || this.counting ? (
-            <span className="loading loading-spinner-tiny" />
+            <span
+              className="loading loading-spinner-tiny"
+              attributes={this.loadingVisible ? { "data-loading-ready": "" } : {}}
+            />
           ) : null}
-          <span>{this.status}</span>
+          <span
+            className={this.loadingVisible ? "loading-indicator" : ""}
+            attributes={this.loadingVisible ? { "data-loading-ready": "" } : {}}
+          >
+            {this.status}
+          </span>
         </footer>
       </div>
     );
