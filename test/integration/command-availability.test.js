@@ -11,6 +11,8 @@ describe("SQLite cancellation availability", () => {
     const available = () => lumine.commands.canDispatch(root, "sqlite-view:cancel-query");
     view.ensureComponent = t.mock.fn();
     assert.equal(available(), false);
+    view.component = { queryPreparation: {} };
+    assert.equal(available(), true);
     view.component = { queryRunning: true };
     assert.equal(available(), true);
     view.component = { counting: true };

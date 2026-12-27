@@ -1,6 +1,12 @@
 /** @jsx etch.dom */
 const etch = require("@lumine-code/etch");
-const { AnimationFrame, CompositeDisposable, Disposable, TextBuffer } = require("lumine");
+const {
+  AnimationFrame,
+  CompositeDisposable,
+  Disposable,
+  TextBuffer,
+  waitWithSignal,
+} = require("lumine");
 const { BrowseClient } = require("./browse-client");
 const {
   DEFAULT_PAGE_SIZE: PAGE_ROWS,
@@ -44,8 +50,11 @@ class SQLiteViewComponent {
     this.collapsedGroups = new Set(copyState?.collapsedGroups);
     this.queryColumns = copyState?.queryColumns || [];
     this.queryRows = copyState?.queryRows || [];
+    this.queryDataKey = 0;
+    this.queryRequest = null;
     this.queryCellDetail = copyState?.queryCellDetail || null;
-    this.queryError = null;
+    this.queryError = copyState?.queryError ?? null;
+    this.queryStale = Boolean(copyState?.queryStale);
     this.status = "";
     this.loading = false;
     this.loadingVisible = false;
@@ -181,7 +190,7 @@ class SQLiteViewComponent {
 
   async patch() {
     if (this.destroyed) return;
-    const pending = Boolean(this.queryRunning || this.counting);
+    const pending = Boolean(this.queryRequest || this.counting);
     if (pending !== this.commandWorkPending) {
       this.commandWorkPending = pending;
       lumine.commands.invalidateAvailability();
@@ -864,38 +873,40 @@ class SQLiteViewComponent {
     });
   }
 
+  get queryPreparation() {
+    return this.queryRequest?.preparing ? this.queryRequest : null;
+  }
+
+  get queryRunning() {
+    return Boolean(this.queryRequest && !this.queryRequest.preparing);
+  }
+
   executeQuery() {
+    if (this.destroyed) return;
     if (!this.refs.queryEditor) {
       this.mode = "query";
       this.patch().then(() => this.executeQuery());
       return;
     }
-    if (this.mode !== "query") {
-      this.mode = "query";
-      this.patch();
-    }
-    this.queryPreparation?.controller.abort();
-    const request = { controller: new AbortController() };
-    this.queryPreparation = request;
-    const complete = (sql) => {
-      if (this.destroyed || this.queryPreparation !== request) return;
-      this.queryPreparation = null;
-      try {
-        return this.executePreparedQuery(sql.trim());
-      } catch (error) {
-        this.queryRunning = false;
-        this.queryError = error.message;
-        this.status = "Query failed.";
-        this.patch();
-      }
+    this.mode = "query";
+    const previous = this.queryRequest;
+    const request = {
+      controller: new AbortController(),
+      preparing: true,
+      previousStatus: previous?.previousStatus ?? this.status,
+      published: false,
     };
-    const fail = (error) => {
-      if (this.destroyed || this.queryPreparation !== request) return;
-      this.queryPreparation = null;
-      if (error.name !== "AbortError") {
-        this.queryError = error.message;
-        this.status = "Query could not be prepared.";
-        this.patch();
+    this.queryRequest = request;
+    previous?.controller.abort();
+    if (previous && !previous.preparing) this.client.cancelQuery();
+    this.queryError = null;
+    this.refs.queryGrid?.holdResult(true);
+    const complete = (sql) => {
+      if (this.destroyed || this.queryRequest !== request) return;
+      try {
+        this.executePreparedQuery(sql.trim(), request);
+      } catch (error) {
+        this.failQuery(request, error);
       }
     };
     try {
@@ -905,83 +916,102 @@ class SQLiteViewComponent {
       if (planned?.then) {
         this.status = "Preparing query…";
         this.patch();
-        return planned.then(complete, fail);
+        return waitWithSignal(
+          planned.then(complete, (error) => this.failQuery(request, error)),
+          request.controller.signal,
+          () => undefined,
+        );
       }
       return complete(planned);
     } catch (error) {
-      return fail(error);
+      this.failQuery(request, error);
     }
   }
 
-  executePreparedQuery(sql) {
+  executePreparedQuery(sql, request) {
     if (!sql) {
+      this.queryRequest = null;
+      this.queryStale = this.queryColumns.length > 0;
       this.status = "Select a query or place the cursor inside one.";
       this.patch();
       return;
     }
-    const statusBeforeQuery = this.status;
-    this.cancelQuery();
+    if (this.countRequest) {
+      this.countRequest = null;
+      this.counting = false;
+      this.client.cancelCount();
+      request.previousStatus = "";
+    }
     this.error = null;
-    this.queryError = null;
-    this.statusBeforeQuery = statusBeforeQuery;
-    this.queryColumns = [];
-    this.queryRows = [];
-    this.queryCellDetail = null;
-    this.queryRunning = true;
-    this.queryStale = false;
-    this.queryStartedAt = Date.now();
-    this.dataKey += 1;
+    request.preparing = false;
+    request.startedAt = Date.now();
     this.status = "Running query…";
     this.patch();
-    this.client.runQuery(sql, (event) => this.handleQueryEvent(event));
+    this.client.runQuery(sql, (event) => this.handleQueryEvent(request, event));
   }
 
-  handleQueryEvent(event) {
-    if (!event || this.destroyed) return;
-    if (event.type === "start") {
+  failQuery(request, error) {
+    if (this.destroyed || this.queryRequest !== request) return;
+    this.queryRequest = null;
+    this.queryStale = this.queryColumns.length > 0;
+    if (error?.name === "AbortError" || error?.code === "CANCELLED") {
       this.queryError = null;
-      this.queryColumns = event.columns || [];
-    } else if (event.type === "chunk") {
-      this.queryRows.push(...(event.rows || []));
+      this.status = "Query cancelled.";
+    } else {
+      this.queryError = {
+        code: error?.code || "SQLITE_ERROR",
+        message: error?.message || String(error),
+      };
+      this.status = request.published
+        ? `${this.queryRows.length} partial rows`
+        : request.previousStatus;
+    }
+    this.patch();
+  }
+
+  handleQueryEvent(request, event) {
+    if (!event || this.destroyed || this.queryRequest !== request) return;
+    if (event.type === "start") {
+      request.columns = event.columns || [];
+      return;
+    }
+    if (event.type === "error") return this.failQuery(request, event.error || event);
+    if (event.type !== "done" && !(event.type === "chunk" && event.rows?.length)) return;
+
+    // Publish the new headers together with the first rows, or with a
+    // successful empty result. Never append a new stream to the old table.
+    if (!request.published) {
+      this.queryColumns = request.columns ?? [];
+      this.queryRows = [];
+      this.queryCellDetail = null;
+      this.queryStale = false;
+      request.published = true;
+      this.queryDataKey++;
+    }
+    if (event.type === "chunk") {
+      this.queryRows.push(...event.rows);
       this.status = `${this.queryRows.length} query rows…`;
-    } else if (event.type === "done") {
-      this.queryRunning = false;
+    } else {
+      this.queryRequest = null;
       this.queryStale = Boolean(event.databaseChangedDuringRun);
       const suffix = event.truncated ? ` · truncated by ${event.truncated}` : "";
-      this.status = `${event.rows ?? this.queryRows.length} rows · ${event.elapsedMs ?? Date.now() - this.queryStartedAt} ms${suffix}${this.queryStale ? " · database changed" : ""}`;
-      this.statusBeforeQuery = null;
-    } else if (event.type === "error") {
-      this.queryRunning = false;
-      if (event.error?.code === "CANCELLED") {
-        this.queryError = null;
-        this.status = "Query cancelled.";
-      } else {
-        const error = event.error || event;
-        this.queryError = {
-          code: error?.code || "SQLITE_ERROR",
-          message: error?.message || String(error),
-        };
-        this.status = this.statusBeforeQuery || "";
-      }
-      this.statusBeforeQuery = null;
+      this.status = `${event.rows ?? this.queryRows.length} rows · ${event.elapsedMs ?? Date.now() - request.startedAt} ms${suffix}${this.queryStale ? " · database changed" : ""}`;
     }
-    this.dataKey += 1;
     this.patch();
   }
 
   cancelQuery() {
-    const preparationCancelled = Boolean(this.queryPreparation);
-    this.queryPreparation?.controller.abort();
-    this.queryPreparation = null;
-    const queryCancelled = this.client.cancelQuery();
+    const request = this.queryRequest;
+    this.queryRequest = null;
+    request?.controller.abort();
+    const queryCancelled = this.client.cancelQuery() || Boolean(request);
     const countCancelled = this.client.cancelCount() || Boolean(this.countRequest);
-    if (!queryCancelled && !countCancelled && !preparationCancelled) return;
+    if (!queryCancelled && !countCancelled) return;
     this.countRequest = null;
-    this.queryRunning = false;
     this.counting = false;
     if (queryCancelled) {
       this.queryError = null;
-      this.statusBeforeQuery = null;
+      this.queryStale = this.queryColumns.length > 0;
     }
     this.status = "Operation cancelled.";
     this.patch();
@@ -1017,6 +1047,7 @@ class SQLiteViewComponent {
   }
 
   showQueryCell({ value }) {
+    if (this.queryRequest && !this.queryRequest.published) return;
     this.queryCellDetail = detailFromQueryCell(value);
     this.patch();
   }
@@ -1178,8 +1209,8 @@ class SQLiteViewComponent {
       queryCellDetail: this.queryCellDetail,
       queryError: this.queryError,
       status: this.status,
-      queryRunning: !!this.queryRunning,
-      queryStale: !!this.queryStale || !!this.queryRunning,
+      queryRunning: Boolean(this.queryRequest),
+      queryStale: !!this.queryStale || Boolean(this.queryRequest),
       description: display.description,
       currentPage: page(display.currentPage),
       previousPage: page(display.previousPage),
@@ -1196,8 +1227,6 @@ class SQLiteViewComponent {
     const state = this.pendingCopyState;
     if (!state) return;
     this.pendingCopyState = null;
-    this.queryStale = state.queryStale;
-    this.queryError = state.queryError;
     if (state.currentPage && state.description?.name === this.description?.name) {
       const revision = this.currentPage?.before?.revision;
       this.retireBrowseOperations();
@@ -1657,10 +1686,12 @@ class SQLiteViewComponent {
   }
 
   renderQuery() {
+    const holdResult = Boolean(this.queryRequest && !this.queryRequest.published);
     return (
       <section
         className={`sqlite-view-query ${this.mode === "query" ? "" : "is-hidden"}`}
         ref="queryPanel"
+        attributes={{ "aria-busy": String(Boolean(this.queryRequest)) }}
       >
         <div className="sqlite-view-query-actions">
           <button
@@ -1675,7 +1706,7 @@ class SQLiteViewComponent {
             type="button"
             className="btn icon icon-primitive-square"
             onClick={() => this.cancelQuery()}
-            disabled={!this.queryRunning && !this.counting && !this.queryPreparation}
+            disabled={!this.queryRequest && !this.counting}
           >
             Stop
           </button>
@@ -1688,7 +1719,11 @@ class SQLiteViewComponent {
               <strong>{this.queryError.code}</strong> {this.queryError.message}
             </span>
           ) : null}
-          {this.queryStale ? <span className="text-warning">Result is stale</span> : null}
+          {holdResult && this.queryColumns.length ? (
+            <span className="text-warning">Previous result</span>
+          ) : this.queryStale ? (
+            <span className="text-warning">Result is stale</span>
+          ) : null}
         </div>
         <QueryEditor
           ref="queryEditor"
@@ -1700,7 +1735,7 @@ class SQLiteViewComponent {
         />
         <SQLiteCanvasGrid
           ref="queryGrid"
-          dataKey={`query:${this.dataKey}`}
+          dataKey={`query:${this.queryDataKey}:${this.queryRows.length}`}
           columns={sqliteColumns(this.queryColumns)}
           rows={this.queryRows}
           bounded={true}
@@ -1709,7 +1744,8 @@ class SQLiteViewComponent {
           hasPrevious={false}
           hasNext={false}
           ariaLabel="SQLite query result"
-          loading={this.queryRunning}
+          holdResult={holdResult}
+          loading={Boolean(this.queryRequest)}
           onConfirm={(cell) => this.showQueryCell(cell)}
         />
         {this.renderCellDetail(this.queryCellDetail, () => this.closeQueryCellDetail())}
@@ -1753,7 +1789,7 @@ class SQLiteViewComponent {
           </main>
         </div>
         <footer className="sqlite-view-status" role="status" aria-live="polite">
-          {this.loadingVisible || this.queryRunning || this.counting ? (
+          {this.loadingVisible || this.queryRequest || this.counting ? (
             <span
               className="loading loading-spinner-tiny"
               attributes={this.loadingVisible ? { "data-loading-ready": "" } : {}}
@@ -1773,8 +1809,8 @@ class SQLiteViewComponent {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.queryPreparation?.controller.abort();
-    this.queryPreparation = null;
+    this.queryRequest?.controller.abort();
+    this.queryRequest = null;
     this.retireBrowseOperations();
     this.pageGeneration += 1;
     this.filterFocusFrame.dispose();
