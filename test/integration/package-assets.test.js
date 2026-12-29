@@ -180,7 +180,7 @@ describe("sqlite-view package assets", () => {
     assert.match(css, /\.sqlite-view-layout \{[^}]*width: 100%;/);
     assert.ok(
       css.includes(
-        "grid-template-columns: var(--sqlite-view-sidebar-width, 260px) 0 minmax(0, 1fr);",
+        "grid-template-columns: min(var(--sqlite-view-sidebar-width, 260px), 50%) 0 minmax(0, 1fr);",
       ),
     );
     assert.match(css, /\.sqlite-view-sidebar-resizer \{[^}]*justify-self: center;[^}]*width: 5px;/);

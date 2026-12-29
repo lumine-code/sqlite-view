@@ -422,8 +422,111 @@ describe("SQLite browse publication ownership", () => {
     assert.equal(splitter.getAttribute("role"), "separator");
     assert.equal(splitter.getAttribute("aria-orientation"), "vertical");
     assert.equal(splitter.getAttribute("aria-valuemin"), "180");
-    assert.equal(splitter.getAttribute("aria-valuemax"), "600");
+    const maximum = Math.min(600, Math.floor(component.refs.layout.clientWidth / 2));
+    assert.equal(splitter.getAttribute("aria-valuemax"), String(maximum));
     assert.equal(splitter.getAttribute("aria-valuenow"), String(component.sidebarWidth));
+    assert.equal(getComputedStyle(splitter).getPropertyValue("--sqlite-view-sidebar-width"), "");
+  });
+
+  it("keeps the data grid visible in a narrow split and recovers the saved schema width", async () => {
+    const { layout, sidebarResizer } = component.refs;
+    const gridPane = layout.querySelector(".sqlite-view-main");
+    component.setSidebarWidth(400);
+    assert.equal(component.sidebarWidth, 400);
+    layout.style.width = "320px";
+    await conditionPromise(() => sidebarResizer.getAttribute("aria-valuenow") === "160");
+    assert.equal(gridPane.clientWidth, 160);
+    assert.equal(sidebarResizer.getAttribute("aria-valuemin"), "160");
+    assert.equal(sidebarResizer.getAttribute("aria-valuemax"), "160");
+    layout.style.width = "600px";
+    await conditionPromise(() => sidebarResizer.getAttribute("aria-valuenow") === "300");
+    assert.equal(gridPane.clientWidth, 300);
+    layout.style.width = "";
+    await conditionPromise(() => sidebarResizer.getAttribute("aria-valuenow") === "400");
+    assert.equal(component.sidebarWidth, 400);
+  });
+
+  it("keeps the newest mode when an older section finishes painting late", async (t) => {
+    const previous = Promise.withResolvers();
+    const patch = component.patch.bind(component);
+    const updates = t.mock.method(component, "patch", () => previous.promise);
+    const first = component.setMode("query");
+    updates.mock.mockImplementation(patch);
+    const focus = t.mock.method(component.refs.dataGrid, "focus");
+    await component.setMode("data");
+    assert.equal(focus.mock.callCount(), 1);
+    previous.resolve();
+    await first;
+    assert.equal(component.mode, "data");
+    assert.equal(updates.mock.callCount(), 2);
+  });
+
+  it("retires a pending grid focus when switching away and back to the same tab", async (t) => {
+    const paused = Promise.withResolvers();
+    t.mock.method(component, "patch", () => paused.promise);
+    const focus = t.mock.method(component.refs.dataGrid, "focus");
+    const move = component.focusGrid();
+    component.handleActiveItem(null);
+    component.handleActiveItem(item);
+    paused.resolve();
+    await move;
+    assert.equal(focus.mock.callCount(), 0);
+  });
+
+  it("coalesces sidebar drags and commits the primary release before the next frame", (t) => {
+    const { layout, sidebarResizer } = component.refs;
+    const left = layout.getBoundingClientRect().left;
+    const rect = t.mock.method(layout, "getBoundingClientRect");
+    const resize = (type, offset, buttons, button = 0) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: left + offset,
+        button,
+        buttons,
+      });
+      (type === "mousedown" ? sidebarResizer : window).dispatchEvent(event);
+    };
+    resize("mousedown", component.sidebarWidth, 1);
+    assert.equal(lumine.workspace.isLayoutResizeActive(), true);
+    rect.mock.resetCalls();
+    for (let x = 270; x <= 320; x++) resize("mousemove", x, 1);
+    assert.equal(rect.mock.callCount(), 0);
+    resize("mouseup", 320, 1, 2);
+    assert.equal(component.resizingSidebar, true);
+    resize("mouseup", 345, 0);
+    assert.equal(component.sidebarWidth, 345);
+    assert.equal(sidebarResizer.getAttribute("aria-valuenow"), "345");
+    assert.equal(lumine.workspace.isLayoutResizeActive(), false);
+    assert.equal(rect.mock.callCount(), 1);
+    resize("mousemove", 390, 1);
+    assert.equal(component.sidebarWidth, 345);
+  });
+
+  it("retires the schema drag on lost release, a hidden schema or a different active tab", async () => {
+    const left = component.refs.layout.getBoundingClientRect().left;
+    const start = () => component.startSidebarResize(new MouseEvent("mousedown", { button: 0 }));
+    const move = (offset, buttons) =>
+      window.dispatchEvent(new MouseEvent("mousemove", { clientX: left + offset, buttons }));
+    start();
+    move(300, 1);
+    move(400, 0);
+    assert.equal(component.sidebarWidth, 300);
+    assert.equal(component.resizingSidebar, false);
+    start();
+    component.focusQuery();
+    assert.equal(component.resizingSidebar, false);
+    await component.focusSchema();
+    start();
+    const other = await lumine.workspace.open();
+    try {
+      assert.equal(component.resizingSidebar, false);
+      assert.equal(lumine.workspace.isLayoutResizeActive(), false);
+      move(350, 1);
+      assert.equal(component.sidebarWidth, 300);
+    } finally {
+      other.destroy();
+    }
   });
 
   it("does not let a post-catalog repaint replace a newer selected table", async (t) => {

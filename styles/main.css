@@ -41,9 +41,14 @@
   white-space: nowrap;
 }
 
+@property --sqlite-view-sidebar-width {
+  syntax: "*";
+  inherits: false;
+}
+
 .sqlite-view-layout {
   display: grid;
-  grid-template-columns: var(--sqlite-view-sidebar-width, 260px) 0 minmax(0, 1fr);
+  grid-template-columns: min(var(--sqlite-view-sidebar-width, 260px), 50%) 0 minmax(0, 1fr);
   width: 100%;
   min-width: 0;
   min-height: 0;

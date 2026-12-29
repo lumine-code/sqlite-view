@@ -93,7 +93,10 @@ describe("SQLite View integration", () => {
         const left = component.refs.layout.getBoundingClientRect().left;
         component.setSidebarWidth(200);
         component.startSidebarResize(new window.MouseEvent("mousedown", { button: 0 }));
-        window.dispatchEvent(new window.MouseEvent("mousemove", { clientX: left + 240 }));
+        window.dispatchEvent(
+          new window.MouseEvent("mousemove", { clientX: left + 240, buttons: 1 }),
+        );
+        await new Promise((resolve) => window.requestAnimationFrame(resolve));
         assert.equal(component.sidebarWidth, 240);
         await lumine.workspace.attachWindow(extra);
         assert.equal(component.resizingSidebar, false);

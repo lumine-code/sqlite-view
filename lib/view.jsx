@@ -43,9 +43,11 @@ class SQLiteViewComponent {
     this.filterOperator = "eq";
     this.filterValue = "";
     this.filterFocusFrame = new AnimationFrame();
+    this.sidebarResizeFrame = new AnimationFrame();
     this.filterFocusGeneration = 0;
     this.columnWidths = saved.columnWidths || {};
     this.sidebarWidth = Math.min(600, Math.max(180, Number(saved.sidebarWidth) || 260));
+    this.sidebarMaximum = 600;
     this.showSystem = Boolean(saved.showSystem);
     this.collapsedGroups = new Set(copyState?.collapsedGroups);
     this.queryColumns = copyState?.queryColumns || [];
@@ -65,15 +67,18 @@ class SQLiteViewComponent {
     this.pageGeneration = 0;
     this.dataKey = 0;
     this.subscriptions = new CompositeDisposable();
+    this.subscriptions.add(this.sidebarResizeFrame);
     this.client = new BrowseClient(props.model.getPath());
     etch.initialize(this);
     this.subscriptions.add(
       lumine.views.addWindowParticipant(this.element, {
         prepareWindowChange: () => {
+          this.modeFocus = null;
           this.cancelFilterFocus();
           this.stopSidebarResize();
         },
         didAttachToWindow: () => {
+          this.modeFocus = null;
           this.cancelFilterFocus();
           this.stopSidebarResize();
           this.observeSectionHeaderHeight();
@@ -116,11 +121,21 @@ class SQLiteViewComponent {
     if (typeof ResizeObserverClass !== "function" || !this.refs.dataControls) return;
     this.headerResizeObserver = new ResizeObserverClass(() => this.syncSectionHeaderHeight());
     this.headerResizeObserver.observe(this.refs.dataControls);
+    this.headerResizeObserver.observe(this.refs.layout);
     this.syncSectionHeaderHeight();
   }
 
   syncSectionHeaderHeight() {
     const height = this.refs.dataControls?.getBoundingClientRect().height || 0;
+    const width = this.refs.layout?.clientWidth;
+    const maximum = Math.min(600, Math.floor(width / 2));
+    if (width && maximum !== this.sidebarMaximum) {
+      this.sidebarMaximum = maximum;
+      const splitter = this.refs.sidebarResizer;
+      splitter.setAttribute("aria-valuemin", String(Math.min(180, maximum)));
+      splitter.setAttribute("aria-valuemax", String(maximum));
+      splitter.setAttribute("aria-valuenow", String(Math.min(this.sidebarWidth, maximum)));
+    }
     if (height > 0 && this.refs.sidebarHeader) {
       this.refs.sidebarHeader.style.height = `${height}px`;
     }
@@ -190,6 +205,7 @@ class SQLiteViewComponent {
 
   async patch() {
     if (this.destroyed) return;
+    if (this.mode === "query") this.stopSidebarResize();
     const pending = Boolean(this.queryRequest || this.counting);
     if (pending !== this.commandWorkPending) {
       this.commandWorkPending = pending;
@@ -866,11 +882,26 @@ class SQLiteViewComponent {
   }
 
   setMode(mode) {
+    return this.showMode(mode, mode === "data" ? "grid" : mode === "query" ? "query" : null);
+  }
+
+  async showMode(mode, focus) {
+    if (this.destroyed) return;
+    this.cancelFilterFocus();
+    const request = (this.modeFocus = {});
     this.mode = mode;
-    this.patch().then(() => {
-      if (mode === "query") this.focusQuery();
-      else if (mode === "data") this.focusGrid();
-    });
+    await this.patch();
+    if (this.modeFocus !== request) return;
+    this.modeFocus = null;
+    // A previous Etch completion must not reopen an old section or focus
+    // its editor after switching tabs. The requested controls are mounted.
+    if (this.destroyed || mode !== this.mode || !this.element.isConnected) return;
+    if (focus === "query") this.refs.queryEditor?.focus();
+    if (focus === "schema") this.refs.sidebar?.focus({ preventScroll: true });
+    if (focus === "grid") {
+      const grid = mode === "query" ? this.refs.queryGrid : this.refs.dataGrid;
+      grid?.focus();
+    }
   }
 
   get queryPreparation() {
@@ -1147,6 +1178,8 @@ class SQLiteViewComponent {
       if (this.client.resume()) this.loadCatalog();
       return;
     }
+    this.modeFocus = null;
+    this.stopSidebarResize();
     this.cancelFilterFocus();
     this.suspendTimer = setTimeout(() => this.client.suspend(), 30_000);
   }
@@ -1264,69 +1297,90 @@ class SQLiteViewComponent {
   }
 
   focusSchema() {
-    if (this.mode === "query") {
-      this.mode = "data";
-      return this.patch().then(() => this.refs.sidebar?.focus({ preventScroll: true }));
-    }
+    if (this.mode === "query" || this.modeFocus)
+      return this.showMode(this.mode === "query" ? "data" : this.mode, "schema");
     this.refs.sidebar?.focus({ preventScroll: true });
     return Promise.resolve();
   }
 
   focusQuery() {
-    if (this.mode !== "query") {
-      this.mode = "query";
-      this.patch().then(() => this.refs.queryEditor?.focus());
-    } else {
-      this.refs.queryEditor?.focus();
-    }
+    if (this.mode !== "query" || this.modeFocus) return this.showMode("query", "query");
+    this.refs.queryEditor?.focus();
   }
 
   focusGrid() {
-    if (this.mode === "structure") this.mode = "data";
-    this.patch().then(() => {
-      const grid = this.mode === "query" ? this.refs.queryGrid : this.refs.dataGrid;
-      grid?.focus();
-    });
+    return this.showMode(this.mode === "structure" ? "data" : this.mode, "grid");
   }
 
   startSidebarResize(event) {
-    if (event.button !== 0) return;
-    this.stopSidebarResize();
-    this.resizingSidebar = true;
-    this.resizeWindow = this.element.ownerDocument.defaultView;
-    this.resizeWindow.addEventListener("mousemove", this.resizeSidebar);
-    this.resizeWindow.addEventListener("mouseup", this.stopSidebarResize);
-    this.resizeWindow.addEventListener("blur", this.stopSidebarResize);
+    if (
+      event.button !== 0 ||
+      this.resizingSidebar ||
+      this.destroyed ||
+      this.mode === "query" ||
+      !this.element.isConnected
+    )
+      return;
     event.preventDefault();
+    this.resizingSidebar = true;
+    this.sidebarDrag = lumine.workspace.beginLayoutDrag();
+    this.resizeWindow = this.element.ownerDocument.defaultView;
+    this.resizeWindow.addEventListener("mousemove", this.resizeSidebar, true);
+    this.resizeWindow.addEventListener("mouseup", this.stopSidebarResize, true);
+    this.resizeWindow.addEventListener("blur", this.stopSidebarResize);
   }
 
   resizeSidebar = (event) => {
-    if (!this.resizingSidebar || !this.refs.layout) return;
-    const rect = this.refs.layout.getBoundingClientRect();
-    this.setSidebarWidth(event.clientX - rect.left, false);
+    if (!this.resizingSidebar) return;
+    if (!(event.buttons & 1)) return this.stopSidebarResize();
+    this.resizeClientX = event.clientX;
+    this.sidebarResizeFrame.schedule(this.resizeWindow, this.flushSidebarResize);
   };
 
-  stopSidebarResize = () => {
+  flushSidebarResize = () => {
+    const x = this.resizeClientX;
+    this.resizeClientX = null;
+    if (x == null || this.destroyed || this.mode === "query" || !this.refs.layout?.isConnected)
+      return;
+    const { left, width } = this.refs.layout.getBoundingClientRect();
+    if (width > 0) this.setSidebarWidth(x - left);
+  };
+
+  stopSidebarResize = (event) => {
     if (!this.resizingSidebar) return;
+    if (event?.type === "mouseup" && event.button !== 0) return;
+    const drag = this.sidebarDrag;
+    this.sidebarDrag = null;
     this.resizingSidebar = false;
-    this.resizeWindow.removeEventListener("mousemove", this.resizeSidebar);
-    this.resizeWindow.removeEventListener("mouseup", this.stopSidebarResize);
+    this.resizeWindow.removeEventListener("mousemove", this.resizeSidebar, true);
+    this.resizeWindow.removeEventListener("mouseup", this.stopSidebarResize, true);
     this.resizeWindow.removeEventListener("blur", this.stopSidebarResize);
     this.resizeWindow = null;
-    this.patch();
+    this.sidebarResizeFrame.cancel();
+    if (event?.type === "mouseup") this.resizeClientX = event.clientX;
+    try {
+      this.flushSidebarResize();
+    } finally {
+      drag.dispose();
+    }
   };
 
-  setSidebarWidth(width, update = true) {
-    const maximum = Math.max(180, Math.min(600, (this.refs.layout?.clientWidth || 1200) / 2));
-    this.sidebarWidth = Math.round(Math.min(maximum, Math.max(180, width)));
+  setSidebarWidth(width) {
+    const maximum = Math.min(600, Math.floor((this.refs.layout?.clientWidth || 1200) / 2));
+    if (maximum < 180) return;
+    const next = Math.round(Math.min(maximum, Math.max(180, width)));
+    if (next === this.sidebarWidth) return;
+    this.sidebarWidth = next;
+    // Both values are read by render() as well. A drag or a key repeat
+    // only changes the splitter, without rebuilding the schema and results.
     this.refs.layout?.style.setProperty("--sqlite-view-sidebar-width", `${this.sidebarWidth}px`);
     this.refs.sidebarResizer?.setAttribute("aria-valuenow", String(this.sidebarWidth));
-    if (update) this.patch();
   }
 
   resizeSidebarWithKeyboard(event) {
     if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-    this.setSidebarWidth(this.sidebarWidth + (event.key === "ArrowLeft" ? -16 : 16));
+    const width = Math.min(this.sidebarWidth, this.sidebarMaximum);
+    this.setSidebarWidth(width + (event.key === "ArrowLeft" ? -16 : 16));
     event.preventDefault();
   }
 
@@ -1770,9 +1824,9 @@ class SQLiteViewComponent {
             tabIndex="0"
             attributes={{
               "aria-orientation": "vertical",
-              "aria-valuemin": "180",
-              "aria-valuemax": "600",
-              "aria-valuenow": String(this.sidebarWidth),
+              "aria-valuemin": String(Math.min(180, this.sidebarMaximum)),
+              "aria-valuemax": String(this.sidebarMaximum),
+              "aria-valuenow": String(Math.min(this.sidebarWidth, this.sidebarMaximum)),
             }}
             onMouseDown={(event) => this.startSidebarResize(event)}
             onKeyDown={(event) => this.resizeSidebarWithKeyboard(event)}
