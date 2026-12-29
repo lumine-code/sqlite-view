@@ -122,7 +122,6 @@ class SQLiteViewComponent {
     this.subscriptions.add(
       this.client.onDidChangeDatabase((change) => this.handleDatabaseChange(change)),
       this.client.onDidFail((error) => this.handleClientFailure(error)),
-      lumine.workspace.onDidChangeActivePaneItem((item) => this.handleActiveItem(item)),
       new Disposable(() => clearTimeout(this.suspendTimer)),
     );
     const schemaCommand = (callback) => (event) => {
@@ -142,6 +141,7 @@ class SQLiteViewComponent {
     this.subscriptions.add(new Disposable(() => this.headerResizeObserver?.disconnect()));
     this.observeSectionHeaderHeight();
     this.loadCatalog();
+    if (!this.isSelectedInPane()) this.handleActiveItem(null);
   }
 
   observeSectionHeaderHeight() {
@@ -1202,14 +1202,18 @@ class SQLiteViewComponent {
     this.loadCatalog();
   }
 
-  handleActiveItem(item) {
-    if (item === this.props.model) {
-      clearTimeout(this.suspendTimer);
-      this.suspendTimer = null;
-      if (!this.fileAvailable) return;
-      if (this.client.resume()) this.loadCatalog();
-      return;
-    }
+  isSelectedInPane() {
+    const { model } = this.props;
+    return lumine.workspace.paneForItem(model)?.getActiveItem() === model;
+  }
+
+  suspendIfHidden() {
+    clearTimeout(this.suspendTimer);
+    this.suspendTimer = null;
+    if (!this.destroyed && !this.isSelectedInPane()) this.client.suspend();
+  }
+
+  retireInteractions() {
     this.modeFocus = null;
     this.stopSidebarResize();
     this.cancelFilterFocus();
@@ -1217,12 +1221,21 @@ class SQLiteViewComponent {
     // won't see a zero size and a column grip need not have keyboard focus.
     this.refs.dataGrid?.finishPointerGesture();
     this.refs.queryGrid?.finishPointerGesture();
+  }
+
+  handleActiveItem(item) {
+    if (this.destroyed) return;
+    if (item === this.props.model) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+      if (!this.fileAvailable) return;
+      if (this.client.resume()) this.loadCatalog();
+      return;
+    }
+    this.retireInteractions();
     // Moving between other tabs must not keep this database awake.
     if (this.suspendTimer == null && this.client.task)
-      this.suspendTimer = setTimeout(() => {
-        this.suspendTimer = null;
-        this.client.suspend();
-      }, 30_000);
+      this.suspendTimer = setTimeout(() => this.suspendIfHidden(), 30_000);
   }
 
   setError(error) {

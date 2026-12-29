@@ -560,6 +560,74 @@ describe("SQLite browse publication ownership", () => {
     assert.equal(component.suspendTimer, null);
   });
 
+  it("keeps the visible database awake when a different split changes tabs", async ({ mock }) => {
+    const pane = lumine.workspace.paneForItem(item);
+    const worker = component.client.task;
+    const pending = Promise.withResolvers();
+    const patch = mock.method(component, "patch", () => pending.promise);
+    const focus = mock.method(component.refs.dataGrid, "focus");
+    const move = component.focusGrid();
+    patch.mock.restore();
+    const other = await lumine.workspace.open(undefined, { split: "right" });
+    pending.resolve();
+    await move;
+    assert.equal(focus.mock.callCount(), 0);
+    const second = await lumine.workspace.open();
+    assert.notEqual(lumine.workspace.getActivePane(), pane);
+    assert.equal(lumine.workspace.getActivePaneItem(), second);
+    assert.equal(pane.getActiveItem(), item);
+    assert.equal(item.element.hasAttribute("data-pane-layout-inactive"), false);
+    assert.equal(component.suspendTimer == null, true);
+    lumine.workspace.paneForItem(other).activateItem(other);
+    assert.equal(component.suspendTimer == null, true);
+    component.suspendIfHidden();
+    assert.equal(component.client.task, worker);
+  });
+
+  it("retires gestures and suspends only when the database's own split changes tabs", async () => {
+    const pane = lumine.workspace.paneForItem(item);
+    const replacement = await lumine.workspace.open();
+    pane.activateItem(item);
+    const other = await lumine.workspace.open(undefined, { split: "right" });
+    component.startSidebarResize(new MouseEvent("mousedown", { button: 0, buttons: 1 }));
+    try {
+      assert.equal(component.resizingSidebar, true);
+      assert.equal(lumine.workspace.getActivePaneItem(), other);
+      pane.activateItem(replacement);
+      assert.equal(lumine.workspace.getActivePaneItem(), other);
+      assert.equal(component.resizingSidebar, false);
+      assert.ok(component.suspendTimer != null);
+      component.suspendIfHidden();
+      assert.equal(component.client.task, null);
+      pane.activateItem(item);
+      assert.ok(component.client.task);
+      children.push(component.client.task.childProcess);
+      await ready("a");
+      assert.equal(lumine.workspace.getActivePaneItem(), other);
+      assert.equal(component.suspendTimer, null);
+      const grid = component.refs.dataGrid;
+      await conditionPromise(() => grid.getColumnRect(0)?.visible);
+      const { right, top } = grid.getColumnRect(0);
+      grid.element.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: right,
+          clientY: top + 8,
+          button: 0,
+          buttons: 1,
+        }),
+      );
+      assert.equal(grid.resizeState?.hit.column, 0);
+      assert.equal(lumine.workspace.getActivePaneItem(), other);
+      pane.activateItem(replacement);
+      assert.equal(grid.resizeState, null);
+      assert.equal(lumine.workspace.getActivePaneItem(), other);
+    } finally {
+      component.stopSidebarResize();
+    }
+  });
+
   it("cancels both the active read and queued reads on suspension", async () => {
     const { client } = component;
     await conditionPromise(() => !client.active && !client.queue.length);
