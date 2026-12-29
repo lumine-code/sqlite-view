@@ -604,6 +604,8 @@ describe("SQLite View integration", () => {
       const root = item.component.element;
       const sidebarHeader = root.querySelector(".sqlite-view-sidebar-header");
       const dataControls = root.querySelector(".sqlite-view-data-controls");
+      assert.equal(item.component.refs.filterValue.getAttribute("aria-label"), "Filter value");
+      assert.equal(root.querySelector(".sqlite-view-status").getAttribute("aria-live"), "polite");
       const systemToggle = sidebarHeader.querySelector("input[type='checkbox']");
       await conditionPromise(
         () =>

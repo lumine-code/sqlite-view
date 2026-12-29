@@ -1634,7 +1634,7 @@ class SQLiteViewComponent {
             className="native-key-bindings"
             type="text"
             placeholder="Value"
-            aria-label="Filter value"
+            attributes={{ "aria-label": "Filter value" }}
             value={display.filterValue}
             disabled={this.loading || ["is-null", "not-null"].includes(display.filterOperator)}
             onInput={(event) => {
@@ -1913,7 +1913,7 @@ class SQLiteViewComponent {
             {this.renderQuery()}
           </main>
         </div>
-        <footer className="sqlite-view-status" role="status" aria-live="polite">
+        <footer className="sqlite-view-status" role="status" attributes={{ "aria-live": "polite" }}>
           {this.loadingVisible || this.queryRequest || this.counting ? (
             <span
               className="loading loading-spinner-tiny"
