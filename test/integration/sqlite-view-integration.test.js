@@ -74,6 +74,44 @@ describe("SQLite View integration", () => {
   );
 
   it(
+    "walks directly across expanded and collapsed schema groups without scanning every row",
+    { timeout: 15000 },
+    async ({ mock }) => {
+      const item = await lumine.workspace.open(files.databasePath);
+      await waitForDataView(item);
+      const component = item.component;
+      const tree = component.refs.sidebar;
+      const tables = tree.querySelector('[data-group="Tables"]');
+      const indexes = tree.querySelector('[data-group="Indexes"]');
+      const lastTable = tables.parentElement.lastElementChild;
+      const scan = mock.method(tree, "querySelectorAll");
+      tree.focus();
+      component.moveSchema(1);
+      assert.equal(document.activeElement, tables);
+      component.moveSchema(-1);
+      assert.equal(document.activeElement, tables);
+      lastTable.focus();
+      component.moveSchema(1);
+      assert.equal(document.activeElement, indexes);
+      component.moveSchema(-1);
+      assert.equal(document.activeElement, lastTable);
+      tables.focus();
+      component.schemaLeft();
+      await component.patch();
+      assert.equal(tables.getAttribute("aria-expanded"), "false");
+      component.moveSchema(1);
+      assert.equal(document.activeElement, indexes);
+      component.moveSchema(-1);
+      assert.equal(document.activeElement, tables);
+      component.schemaRight();
+      await component.patch();
+      component.moveSchema(1);
+      assert.equal(document.activeElement.dataset.object, "records");
+      assert.equal(scan.mock.callCount(), 0);
+    },
+  );
+
+  it(
     "moves schema focus and sidebar dragging into its detached document",
     { timeout: 15000 },
     async () => {
@@ -84,7 +122,7 @@ describe("SQLite View integration", () => {
         const component = item.component;
         const document = extra.getDocument();
         const window = extra.getDOMWindow();
-        const items = component.schemaItems();
+        const items = component.refs.sidebar.querySelectorAll('[role="treeitem"]');
         assert.ok(items.length > 1);
         items[0].focus();
         component.moveSchema(1);

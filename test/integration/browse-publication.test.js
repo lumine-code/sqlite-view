@@ -397,6 +397,95 @@ describe("SQLite browse publication ownership", () => {
     assert.equal(b.getAttribute("aria-selected"), "true");
   });
 
+  it("leaves schema bindings alone during selection and updates them on a new table", async ({
+    mock,
+  }) => {
+    const tree = component.refs.sidebar;
+    const button = tree.querySelector('[data-object="b"]');
+    const remove = mock.method(button, "removeEventListener");
+    const patch = mock.method(component, "patch");
+    const update = mock.method(component.refs.statusText, "update");
+    component.announceActiveRow({ row: 1, column: 0 });
+    component.announceActiveRow({ row: 1, column: 1 });
+    assert.equal(patch.mock.callCount(), 0);
+    assert.equal(update.mock.callCount(), 1);
+    await update.mock.calls[0].result;
+    assert.match(component.element.querySelector(".sqlite-view-status").textContent, /Row 2/);
+    await component.patch();
+    assert.equal(remove.mock.callCount(), 0);
+    assert.match(component.element.querySelector(".sqlite-view-status").textContent, /Row 2/);
+    button.click();
+    await ready("b");
+    assert.equal(button.getAttribute("aria-selected"), "true");
+    assert.equal(tree.querySelector('[data-object="a"]').getAttribute("aria-selected"), "false");
+  });
+
+  it("retains grid position and restores only the focused control of the active database", async () => {
+    await component.selectObject("pages");
+    await ready("pages");
+    const pane = lumine.workspace.paneForItem(item);
+    const port = component.refs.dataGrid.scrollElement;
+    port.scrollTop = 650;
+    component.refs.sidebar.focus({ preventScroll: true });
+    const other = await lumine.workspace.open();
+    other.element.focus();
+    const active = document.activeElement;
+    assert.equal(item.element.hasAttribute("data-pane-layout-inactive"), true);
+    assert.equal(port.checkVisibility(), false);
+    item.element.focus();
+    assert.equal(document.activeElement, active);
+    pane.activateItem(item);
+    await new Promise(requestAnimationFrame);
+    assert.equal(document.activeElement, component.refs.sidebar);
+    assert.equal(port.scrollTop, 650);
+    await component.setMode("query");
+    const editor = component.refs.queryEditor.editor;
+    editor.setText("select id from pages");
+    editor.setCursorBufferPosition([0, 5]);
+    editor.element.focus();
+    pane.activateItem(other);
+    await new Promise(requestAnimationFrame);
+    pane.activateItem(item);
+    await new Promise(requestAnimationFrame);
+    assert.ok(editor.element.contains(document.activeElement));
+    assert.equal(editor.getCursorBufferPosition().column, 5);
+    await component.setMode("data");
+    assert.equal(port.scrollTop, 650);
+  });
+
+  it("retires a held column grip before the next tab or query receives a move", async () => {
+    const pane = lumine.workspace.paneForItem(item);
+    const other = await lumine.workspace.open();
+    pane.activateItem(item);
+    const grid = component.refs.dataGrid;
+    await conditionPromise(() => grid.getColumnRect(0)?.visible);
+    for (const change of ["tab", "query"]) {
+      component.refs.sidebar.focus();
+      const { right, top } = grid.getColumnRect(0);
+      const initial = grid.columnWidths[0];
+      const mouse = (type, dx, buttons) =>
+        (type === "mousedown" ? grid.element : window).dispatchEvent(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            buttons,
+            button: 0,
+            clientX: right + dx,
+            clientY: top + 8,
+          }),
+        );
+      mouse("mousedown", 0, 1);
+      mouse("mousemove", 10, 1);
+      assert.equal(grid.columnWidths[0], initial + 10);
+      if (change === "tab") pane.activateItem(other);
+      else await component.setMode("query");
+      mouse("mousemove", 50, 1);
+      mouse("mouseup", 50, 0);
+      assert.equal(grid.columnWidths[0], initial + 10);
+      pane.activateItem(item);
+    }
+  });
+
   it("keeps a stopped count unpublished even when its actual worker result is ready", async (t) => {
     let finish;
     const runCount = component.client.runCount.bind(component.client);
@@ -459,6 +548,31 @@ describe("SQLite browse publication ownership", () => {
     await first;
     assert.equal(component.mode, "data");
     assert.equal(updates.mock.callCount(), 2);
+  });
+
+  it("keeps the original suspension deadline while unrelated tabs change", () => {
+    component.handleActiveItem(null);
+    const timer = component.suspendTimer;
+    assert.ok(timer != null);
+    component.handleActiveItem({});
+    assert.equal(component.suspendTimer, timer);
+    component.handleActiveItem(item);
+    assert.equal(component.suspendTimer, null);
+  });
+
+  it("cancels both the active read and queued reads on suspension", async () => {
+    const { client } = component;
+    await conditionPromise(() => !client.active && !client.queue.length);
+    const reads = Promise.allSettled([client.request("catalog"), client.request("catalog")]);
+    assert.equal(client.queue.length, 1);
+    client.suspend();
+    assert.equal(client.queue.length, 0);
+    assert.equal(client.pending.size, 0);
+    assert.equal(client.task, null);
+    assert.deepEqual(
+      (await reads).map((read) => read.reason?.code),
+      ["SUSPENDED", "SUSPENDED"],
+    );
   });
 
   it("retires a pending grid focus when switching away and back to the same tab", async (t) => {

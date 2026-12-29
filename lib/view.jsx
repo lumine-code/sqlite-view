@@ -24,6 +24,36 @@ const LOADING_INDICATOR_DELAY_MS = 200;
 const STALE_GRID_READ = new Error("The displayed SQLite window changed while copying.");
 const LOADING_CELL = Object.freeze(["loading"]);
 
+// Moving through rows updates the live region without republishing the grid,
+// rebuilding the current pages or walking a wide table's structure.
+class StatusText {
+  constructor(props) {
+    this.props = props;
+    etch.initialize(this);
+  }
+
+  update(props) {
+    this.props = props;
+    return etch.update(this);
+  }
+
+  destroy() {
+    return etch.destroy(this);
+  }
+
+  render() {
+    const { loading, text } = this.props;
+    return (
+      <span
+        className={loading ? "loading-indicator" : ""}
+        attributes={loading ? { "data-loading-ready": "" } : {}}
+      >
+        {text}
+      </span>
+    );
+  }
+}
+
 class SQLiteViewComponent {
   constructor({ state: saved = {}, copyState, ...props }) {
     this.props = props;
@@ -146,22 +176,19 @@ class SQLiteViewComponent {
     return etch.update(this);
   }
 
-  schemaItems() {
-    return Array.from(this.refs.sidebar?.querySelectorAll?.('[role="treeitem"]') || []).filter(
-      (item) => item.offsetParent !== null,
-    );
-  }
-
   moveSchema(delta) {
-    const items = this.schemaItems();
-    if (!items.length) return;
-    const index = items.indexOf(this.element.ownerDocument.activeElement);
-    items[
-      Math.min(
-        items.length - 1,
-        Math.max(0, index < 0 ? (delta > 0 ? 0 : items.length - 1) : index + delta),
-      )
-    ]?.focus();
+    const tree = this.refs.sidebar;
+    if (!tree || this.mode === "query") return;
+    // Collapsed groups only mount their header. Walk the adjacent row or
+    // group without forcing layout for every object on each arrow key.
+    const item = tree.ownerDocument.activeElement?.closest('[role="treeitem"]');
+    const sibling = delta > 0 ? "nextElementSibling" : "previousElementSibling";
+    const edge = delta > 0 ? "firstElementChild" : "lastElementChild";
+    const target =
+      item && tree.contains(item)
+        ? (item[sibling] ?? item.parentElement[sibling]?.[edge])
+        : tree[edge]?.[edge];
+    target?.focus();
   }
 
   schemaLeft() {
@@ -206,6 +233,8 @@ class SQLiteViewComponent {
   async patch() {
     if (this.destroyed) return;
     if (this.mode === "query") this.stopSidebarResize();
+    if (this.mode !== "data") this.refs.dataGrid?.finishPointerGesture();
+    if (this.mode !== "query") this.refs.queryGrid?.finishPointerGesture();
     const pending = Boolean(this.queryRequest || this.counting);
     if (pending !== this.commandWorkPending) {
       this.commandWorkPending = pending;
@@ -730,12 +759,14 @@ class SQLiteViewComponent {
   }
 
   announceActiveRow(active) {
-    if (this.browseBusy) return;
+    if (this.destroyed || this.browseBusy) return;
     const absoluteRow = active?.row;
     if (!Number.isInteger(absoluteRow) || absoluteRow < 0) return;
     const logical = BigInt(absoluteRow) + 1n;
-    this.status = `Row ${logical}${this.totalRows == null ? "" : ` of ${this.totalRows}`}`;
-    this.patch();
+    const status = `Row ${logical}${this.totalRows == null ? "" : ` of ${this.totalRows}`}`;
+    if (status === this.status) return;
+    this.status = status;
+    this.refs.statusText?.update({ text: status, loading: this.loadingVisible });
   }
 
   async applyFilter() {
@@ -1172,8 +1203,9 @@ class SQLiteViewComponent {
   }
 
   handleActiveItem(item) {
-    clearTimeout(this.suspendTimer);
     if (item === this.props.model) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
       if (!this.fileAvailable) return;
       if (this.client.resume()) this.loadCatalog();
       return;
@@ -1181,7 +1213,16 @@ class SQLiteViewComponent {
     this.modeFocus = null;
     this.stopSidebarResize();
     this.cancelFilterFocus();
-    this.suspendTimer = setTimeout(() => this.client.suspend(), 30_000);
+    // A retained pane keeps its dimensions. The grid's resize observer
+    // won't see a zero size and a column grip need not have keyboard focus.
+    this.refs.dataGrid?.finishPointerGesture();
+    this.refs.queryGrid?.finishPointerGesture();
+    // Moving between other tabs must not keep this database awake.
+    if (this.suspendTimer == null && this.client.task)
+      this.suspendTimer = setTimeout(() => {
+        this.suspendTimer = null;
+        this.client.suspend();
+      }, 30_000);
   }
 
   setError(error) {
@@ -1386,8 +1427,22 @@ class SQLiteViewComponent {
 
   renderSidebar() {
     const { selectedName } = this.getDisplayState();
+    // Scroll and selection updates only change the status or grid. Etch
+    // skips a whole unchanged subtree when passed the same virtual node.
+    const inputs = [
+      this.catalog,
+      selectedName,
+      this.mode === "query",
+      this.showSystem,
+      ...this.collapsedGroups,
+    ];
+    if (
+      this.sidebarInputs?.length === inputs.length &&
+      inputs.every((value, index) => value === this.sidebarInputs[index])
+    )
+      return this.sidebarNode;
     const groups = groupObjects(this.catalog?.objects || []);
-    return (
+    const node = (
       <aside className={`sqlite-view-sidebar ${this.mode === "query" ? "is-hidden" : ""}`}>
         <div className="sqlite-view-sidebar-header" ref="sidebarHeader">
           <strong>Schema</strong>
@@ -1448,6 +1503,9 @@ class SQLiteViewComponent {
         </div>
       </aside>
     );
+    this.sidebarInputs = inputs;
+    this.sidebarNode = node;
+    return node;
   }
 
   renderToolbar() {
@@ -1849,12 +1907,7 @@ class SQLiteViewComponent {
               attributes={this.loadingVisible ? { "data-loading-ready": "" } : {}}
             />
           ) : null}
-          <span
-            className={this.loadingVisible ? "loading-indicator" : ""}
-            attributes={this.loadingVisible ? { "data-loading-ready": "" } : {}}
-          >
-            {this.status}
-          </span>
+          <StatusText ref="statusText" text={this.status} loading={this.loadingVisible} />
         </footer>
       </div>
     );
