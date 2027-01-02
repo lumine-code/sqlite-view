@@ -1,3 +1,32 @@
+.breadcrumbs-secondary-controls .sqlite-view-breadcrumb-controls {
+  container: sqlite-toolbar / inline-size;
+  flex: 1 0 171px;
+  justify-content: flex-start;
+
+  [data-action="execute-query"] {
+    margin-inline-start: auto;
+  }
+}
+
+.sqlite-view-breadcrumb-object {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-inline: 12px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-color-subtle);
+}
+
+@container sqlite-toolbar (width < calc(210px + 22ch)) {
+  .sqlite-view-mode-label {
+    display: none;
+  }
+
+  .sqlite-view-breadcrumb-controls .breadcrumbs-toggle {
+    padding-inline: 7px;
+  }
+}
+
 .sqlite-view {
   width: 100%;
   height: 100%;
@@ -13,6 +42,16 @@
   width: 100%;
   height: 100%;
   overflow: hidden;
+}
+
+.sqlite-view-shell.has-breadcrumb-controls {
+  grid-template-rows: minmax(0, 1fr) auto;
+
+  .sqlite-view-toolbar,
+  .sqlite-view-query-actions:not(.has-feedback),
+  .sqlite-view-query-actions > .btn {
+    display: none;
+  }
 }
 
 .sqlite-view-toolbar {

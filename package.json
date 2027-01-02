@@ -20,6 +20,9 @@
   "engines": {
     "lumine": "^1.0.0"
   },
+  "specPackages": [
+    "breadcrumbs"
+  ],
   "main": "./lib/main",
   "files": [
     "keymaps",
@@ -51,6 +54,11 @@
     }
   },
   "providedServices": {
+    "breadcrumbs.controls": {
+      "versions": {
+        "1.0.0": "provideBreadcrumbsControls"
+      }
+    },
     "background-tips.provider": {
       "versions": {
         "1.0.0": "provideBackgroundTips"

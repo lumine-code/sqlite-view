@@ -20,6 +20,12 @@ The Metadata panel shows the loaded database's encoding, application ID, user ve
 
 To install `sqlite-view` search for it in the Install pane of the Lumine settings, or run the command `lumine --install lumine-code/sqlite-view`.
 
+## Breadcrumb controls
+
+When [Breadcrumbs](https://github.com/lumine-code/breadcrumbs) is visible, the database toolbar occupies a second row below the file path. Choose **Data**, **Structure** or **Query** on the left. The first two modes show the selected object. Query adds **Run Query** and **Stop Query** beside **Refresh** on the right. Each pane acts on its own database and SQL selection.
+
+Sorting, filters, query errors and result warnings stay beside the data. Hiding Breadcrumbs restores the local toolbar and query buttons without resetting the draft.
+
 ## Commands
 
 Commands available in `.sqlite-view`:
@@ -40,6 +46,10 @@ Selecting a table or view loads its columns and the first page of rows, clearing
 The grid keeps one active cell and rectangular selections. Navigation scrolls that cell into view without materializing rows outside the bounded page cache, and copying emits tab-separated rows without formatting values into HTML.
 
 Large query drafts are retained as immutable text snapshots through edits, pane copies and session recovery. Statement lookup scans source chunks cooperatively, preserving SQL quote and comment boundaries, so a small selected statement can run inside a much larger draft. A statement sent to SQLite is limited to 1 Mi UTF-16 units and is checked before starting its worker. Changing the draft or selection cancels pending preparation; Cancel also stops preparation before execution.
+
+## Services
+
+- [`breadcrumbs.controls`](https://github.com/lumine-code/breadcrumbs/blob/master/docs/breadcrumbs.controls.md) provides the database controls in the optional second row.
 
 ## Customization
 
