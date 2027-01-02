@@ -620,7 +620,10 @@ describe("SQLite View integration", () => {
         .querySelector(".sqlite-view-sidebar-resizer")
         .getBoundingClientRect();
       const mainRect = root.querySelector(".sqlite-view-main").getBoundingClientRect();
-      const objectListRect = root.querySelector(".sqlite-view-object-list").getBoundingClientRect();
+      const objectList = root.querySelector(".sqlite-view-object-list");
+      assert.equal(objectList.dataset.scrollbarKind, "panel");
+      assert.equal(lumine.scrollbars.getGeometry(objectList).layout, "overlay");
+      const objectListRect = objectList.getBoundingClientRect();
       const groupTitleRect = root
         .querySelector(".sqlite-view-object-group-title")
         .getBoundingClientRect();
